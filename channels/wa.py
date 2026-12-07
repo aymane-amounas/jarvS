@@ -15,8 +15,7 @@ import uuid
 from typing import Callable
 
 from dotenv import load_dotenv
-from dotenv import load_dotenv
-import sys # Add this import
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
