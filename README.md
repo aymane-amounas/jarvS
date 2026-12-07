@@ -101,13 +101,12 @@ A quick note on naming, because it comes up. jarvS is the assistant: the
 opinionated personal agent you run on your own machine, with WhatsApp control,
 standing missions, and a fixed set of tools.
 
-Venus is the name I use for the reusable part underneath that idea, the piece
-that is actually interesting to lift out on its own: the permission gate, the
-IPC boundary, and native tool execution as a library other projects could build
-on. For now it lives inside this repo rather than as a separate library. jarvS
-is one application of it. So if you want the assistant, that is jarvS. If you
-ever want to embed gated execution in your own agent, that is the part I think
-of as Venus.
+venusAgent is a separate,
+independent Rust codebase: a terminal agent runtime with provider adapters,
+permission profiles and bounded capabilities. It follows the same idea (the model
+proposes, the runtime decides) but shares no code with jarvS. If you want the
+personal assistant, that is jarvS. If you want a single-binary Rust runtime to
+study or embed, look at venusAgent. The venusAgent repo is private for now.
 
 ## Architecture
 
@@ -299,6 +298,4 @@ Copyright © 2026 Aymane Amounas.
 
 ---
 
-<p align="center">
-  <sub>Built by <a href="https://github.com/aymane-amounas/jarvS">Aymane</a></sub>
-</p>
+<sub>Built by [lethebyte](https://github.com/aymane-amounas)</sub>
