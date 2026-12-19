@@ -28,6 +28,7 @@ python3 scripts/eval.py target/release/jarvs qwen2.5-coder:3b
 | Tests on a case-insensitive APFS volume | macOS arm64, local | passed |
 | Junctions are not followed | CI, both Windows targets | passed |
 | Setup, type-ahead refused, approval by code, doctor | macOS arm64 in a real terminal, `qwen2.5-coder:3b` | passed |
+| Dependency advisories (`cargo audit`) | local | none after upgrading `serde_json`, `serde` and SQLite |
 | Model tasks | macOS arm64, Ollama 0.40 | see the README table |
 | Independent review by a second agent that did not write the code | macOS arm64 | 4 blockers and 14 other findings, fixed with tests; not a human or third-party audit |
 
@@ -39,4 +40,4 @@ python3 scripts/eval.py target/release/jarvs qwen2.5-coder:3b
 - Disk full.
 - Power loss.
 - Any user other than the author.
-- Dependency audit and fuzzing.
+- Fuzzing.
