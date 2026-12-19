@@ -31,6 +31,8 @@ pub const FAILED: &str = "failed";
 pub const CANCELLED: &str = "cancelled";
 pub const TIMED_OUT: &str = "timed_out";
 pub const INTERRUPTED: &str = "interrupted";
+/// A crash mid-apply left files that match neither before nor after.
+pub const UNKNOWN: &str = "outcome_unknown";
 
 #[derive(Debug, Clone)]
 pub struct Run {
@@ -235,11 +237,11 @@ impl Store {
         ))
     }
 
-    fn parsed((mut run, body): (Run, Option<String>)) -> Result<Run> {
-        if let Some(body) = body {
-            run.proposal = Some(serde_json::from_str(&body)?);
-        }
-        Ok(run)
+    /// A damaged proposal reads as absent: it can never be applied, and it must
+    /// not stop the run being listed or deleted.
+    fn parsed((mut run, body): (Run, Option<String>)) -> Run {
+        run.proposal = body.and_then(|body| serde_json::from_str(&body).ok());
+        run
     }
 
     /// Find a run by its id or a unique prefix of it.
@@ -255,7 +257,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         match rows.len() {
             0 => err(format!("no run {prefix}")),
-            1 => Self::parsed(rows.remove(0)),
+            1 => Ok(Self::parsed(rows.remove(0))),
             _ => err(format!("{prefix} matches more than one run")),
         }
     }
@@ -267,7 +269,7 @@ impl Store {
         let rows = statement
             .query_map([], Self::row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(Self::parsed).collect()
+        Ok(rows.into_iter().map(Self::parsed).collect())
     }
 
     pub fn events(&self, id: &str) -> Result<Vec<Event>> {
@@ -339,14 +341,19 @@ impl Store {
                     let Some(_lock) = self.lock(&run.id)? else {
                         continue;
                     };
+                    // It may have finished between the listing and the lock.
+                    let Ok(run) = self.run(&run.id) else {
+                        continue;
+                    };
                     if run.state == RUNNING {
                         self.transition(&run.id, RUNNING, INTERRUPTED, json!({}))?;
-                    } else {
+                    } else if run.state == APPLYING {
                         self.settle_interrupted_apply(&run)?;
                     }
                 }
                 PENDING if age > PENDING_TTL => {
-                    self.transition(&run.id, PENDING, EXPIRED, json!({}))?;
+                    // Losing this race to another process is fine.
+                    let _ = self.transition(&run.id, PENDING, EXPIRED, json!({}));
                 }
                 PENDING => {}
                 _ if retention_days > 0 && age > retention_days.saturating_mul(86_400) => {
@@ -361,23 +368,24 @@ impl Store {
     /// A process died while writing: compare every file with what was approved.
     fn settle_interrupted_apply(&mut self, run: &Run) -> Result<()> {
         let Some(proposal) = &run.proposal else {
-            return self.transition(&run.id, APPLYING, APPLY_FAILED, json!({}));
+            return self.transition(&run.id, APPLYING, UNKNOWN, json!({}));
         };
-        let workspace = Workspace::open(Path::new(&run.workspace));
+        // A missing drive is not evidence: try again the next time.
+        let Ok(workspace) = Workspace::open(Path::new(&run.workspace)) else {
+            return Ok(());
+        };
         let states: Vec<(&str, FileState)> = proposal
             .changes
             .iter()
-            .map(|c| {
-                let state = workspace
-                    .as_ref()
-                    .map_or(FileState::Unknown, |w| c.state(w));
-                (c.path.as_str(), state)
-            })
+            .map(|c| (c.path.as_str(), c.state(&workspace)))
             .collect();
-        let to = if states.iter().all(|(_, s)| *s == FileState::Applied) {
+        let all = |wanted| states.iter().all(|(_, s)| *s == wanted);
+        let to = if all(FileState::Applied) {
             APPLIED
-        } else if states.iter().all(|(_, s)| *s == FileState::NotApplied) {
+        } else if all(FileState::NotApplied) {
             APPLY_FAILED
+        } else if states.iter().any(|(_, s)| *s == FileState::Unknown) {
+            UNKNOWN
         } else {
             PARTIAL
         };
@@ -416,6 +424,11 @@ impl Store {
             self.transition(id, PENDING, EXPIRED, json!({}))?;
             return err("this proposal has expired");
         }
+        // One writer per folder, or two approvals could both report success.
+        let key = format!("ws-{}", sha256_hex(run.workspace.as_bytes()));
+        let Some(_workspace_lock) = self.lock(&key)? else {
+            return err("another proposal is being applied to this folder; try again");
+        };
         let workspace = Workspace::open(Path::new(&run.workspace))?;
         if let Err(e) = proposal.check_fresh(&workspace) {
             self.transition(id, PENDING, STALE, json!({"reason": e.0}))?;
@@ -594,7 +607,7 @@ mod tests {
             ("new", "new", APPLIED),
             ("one", "two", APPLY_FAILED),
             ("new", "two", PARTIAL),
-            ("other", "two", PARTIAL),
+            ("other", "two", UNKNOWN),
         ] {
             let mut f = fixture();
             let run = propose(&mut f);
@@ -606,6 +619,53 @@ mod tests {
             f.store.recover(30).unwrap();
             assert_eq!(f.store.run(&run.id).unwrap().state, expected, "{a} {b}");
         }
+    }
+
+    #[test]
+    fn concurrent_approvals_never_both_report_applied() {
+        for _ in 0..40 {
+            let mut f = fixture();
+            let (first, second) = (propose(&mut f), propose(&mut f));
+            let handles: Vec<_> = [first, second]
+                .into_iter()
+                .map(|run| {
+                    let data = f.data.clone();
+                    std::thread::spawn(move || {
+                        let mut store = Store::open(&data).unwrap();
+                        store.approve(&run.id, &run.digest).map(|(state, _)| state)
+                    })
+                })
+                .collect();
+            let applied = handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|r| matches!(r, Ok(APPLIED)))
+                .count();
+            assert_eq!(applied, 1);
+        }
+    }
+
+    #[test]
+    fn damaged_or_unreachable_records_do_not_block_or_guess() {
+        let mut f = fixture();
+        let run = propose(&mut f);
+        f.store
+            .transition(&run.id, PENDING, APPLYING, json!({}))
+            .unwrap();
+        let parked = f.workspace.with_extension("away");
+        fs::rename(&f.workspace, &parked).unwrap();
+        f.store.recover(30).unwrap();
+        assert_eq!(f.store.run(&run.id).unwrap().state, APPLYING);
+        fs::rename(&parked, &f.workspace).unwrap();
+
+        f.store
+            .db
+            .execute("UPDATE runs SET proposal='{'", [])
+            .unwrap();
+        f.store.recover(30).unwrap();
+        assert_eq!(f.store.run(&run.id).unwrap().state, UNKNOWN);
+        f.store.forget(&run.id).unwrap();
+        assert!(f.store.runs().unwrap().is_empty());
     }
 
     #[test]

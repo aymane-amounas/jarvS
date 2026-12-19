@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use jarvs_core::agent::{Agent, Budget, Outcome};
 use jarvs_core::config::{Config, DEFAULT_ENDPOINT, Paths, check_workspace};
 use jarvs_core::ollama::Ollama;
-use jarvs_core::render::safe;
+use jarvs_core::render::{quoted, safe};
 use jarvs_core::store::{self, Run, Store};
 use jarvs_core::workspace::Workspace;
 use jarvs_core::{Error, Result, err};
@@ -42,7 +42,7 @@ enum Command {
     Run {
         task: String,
         /// Seconds before the task is stopped.
-        #[arg(long, default_value_t = 600)]
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u64).range(1..=86_400))]
         timeout: u64,
     },
     /// Show a run, including the full diff of its proposal.
@@ -96,11 +96,13 @@ fn version() -> &'static str {
 
 /// Set by Ctrl-C / SIGTERM. A second signal exits immediately.
 static STOP: AtomicBool = AtomicBool::new(false);
+/// Set while blocked on something that cannot watch `STOP`.
+static EXIT_ON_SIGNAL: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let _ = ctrlc::set_handler(|| {
-        if STOP.swap(true, Ordering::SeqCst) {
+        if STOP.swap(true, Ordering::SeqCst) || EXIT_ON_SIGNAL.load(Ordering::SeqCst) {
             std::process::exit(130);
         }
         eprintln!("\nstopping... (press Ctrl-C again to force)");
@@ -114,8 +116,35 @@ fn main() -> ExitCode {
     }
 }
 
+/// The diff goes to stdout, so it must be on screen before anyone is asked.
 fn terminal() -> bool {
-    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::io::stderr().is_terminal()
+}
+
+enum Decision {
+    Apply,
+    Reject,
+    Later,
+}
+
+/// Approving takes the start of the digest, which nothing typed before the
+/// diff appeared can contain. Anything unclear leaves the proposal pending.
+fn decide(digest: &str) -> Result<Decision> {
+    let code = &digest[..4];
+    std::io::stdout().flush()?;
+    EXIT_ON_SIGNAL.store(true, Ordering::SeqCst);
+    let answer = ask(&format!(
+        "Type {code} to apply exactly this, n to reject, Enter to decide later: "
+    ));
+    EXIT_ON_SIGNAL.store(false, Ordering::SeqCst);
+    Ok(match answer?.as_str() {
+        _ if STOP.load(Ordering::SeqCst) => Decision::Later,
+        a if a == code => Decision::Apply,
+        "n" | "no" => Decision::Reject,
+        _ => Decision::Later,
+    })
 }
 
 fn ask(question: &str) -> Result<String> {
@@ -223,6 +252,7 @@ fn pull(ollama: &Ollama, name: &str, skip: bool) -> Result<()> {
         }
     }
     let mut last = String::new();
+    EXIT_ON_SIGNAL.store(true, Ordering::SeqCst);
     ollama.pull(name, |status, done, total| {
         let line = match (done.saturating_mul(100)).checked_div(total) {
             Some(percent) => format!("{status}: {percent}% of {:.1} GB", total as f64 / 1e9),
@@ -337,7 +367,7 @@ fn run(paths: &Paths, task: &str, timeout: u64) -> Result<u8> {
         .to_str()
         .ok_or_else(|| Error("the workspace path is not valid Unicode".into()))?;
     let (id, lock) = store.start(task, &config.model, root_text)?;
-    eprintln!("run {id} in {}", root.display());
+    eprintln!("run {id} in {}", safe(&root.display().to_string()));
     let agent = Agent {
         ollama: &ollama,
         model: &config.model,
@@ -361,12 +391,20 @@ fn run(paths: &Paths, task: &str, timeout: u64) -> Result<u8> {
             let run = store.run(&id)?;
             show_proposal(&run, Path::new(&run.workspace));
             if terminal() {
-                if yes("Apply exactly this?")? {
-                    return apply(&mut store, &run.id, &run.digest);
+                match decide(&run.digest)? {
+                    Decision::Apply => return apply(&mut store, &run.id, &run.digest),
+                    Decision::Reject => {
+                        store.transition(
+                            &id,
+                            store::PENDING,
+                            store::REJECTED,
+                            serde_json::json!({}),
+                        )?;
+                        println!("rejected; nothing was changed");
+                        return Ok(0);
+                    }
+                    Decision::Later => {}
                 }
-                store.transition(&id, store::PENDING, store::REJECTED, serde_json::json!({}))?;
-                println!("rejected; nothing was changed");
-                return Ok(0);
             }
             println!(
                 "\nNothing changed yet. To apply: jarvs approve {id} --digest {}",
@@ -381,9 +419,16 @@ fn show_proposal(run: &Run, workspace: &Path) {
     let Some(proposal) = &run.proposal else {
         return;
     };
-    println!("\nProposal {} for {}", run.id, workspace.display());
+    println!(
+        "\nProposal {} for {}",
+        run.id,
+        safe(&workspace.display().to_string())
+    );
     if !proposal.summary.is_empty() {
-        println!("Model's note (unverified): {}", safe(&proposal.summary));
+        println!(
+            "Model's note (unverified, not part of the diff):\n{}",
+            quoted(&proposal.summary)
+        );
     }
     println!("\n{}", proposal.render());
     println!("{} file(s). digest {}", proposal.changes.len(), run.digest);
@@ -394,11 +439,11 @@ fn show(store: &Store, run: &Run) -> Result<()> {
     println!("state:     {}", run.state);
     println!("model:     {}", safe(&run.model));
     println!("workspace: {}", safe(&run.workspace));
-    println!("task:      {}", safe(&run.task));
+    println!("task:\n{}", quoted(&run.task));
     if run.proposal.is_some() {
         show_proposal(run, Path::new(&run.workspace));
     } else if !run.answer.is_empty() {
-        println!("\n{}", safe(&run.answer));
+        println!("\n{}", quoted(&run.answer));
     }
     println!("\nevents:");
     for event in store.events(&run.id)? {
@@ -426,10 +471,10 @@ fn approve(paths: &Paths, id: &str, digest: Option<String>) -> Result<u8> {
         Some(digest) => digest,
         None if terminal() => {
             show_proposal(&run, Path::new(&run.workspace));
-            if !yes("Apply exactly this?")? {
-                return err("not applied; it is still pending");
+            match decide(&run.digest)? {
+                Decision::Apply => run.digest.clone(),
+                _ => return err("not applied; it is still pending"),
             }
-            run.digest.clone()
         }
         None => return err("without a terminal, pass --digest from `jarvs show`"),
     };

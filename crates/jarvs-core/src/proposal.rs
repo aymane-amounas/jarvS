@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::action::Edit;
-use crate::workspace::{FILE_LIMIT, Workspace, components};
+use crate::workspace::{FILE_LIMIT, Workspace, components, fold};
 use crate::{Error, Result, err, render, sha256_hex};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,9 +41,7 @@ impl Proposal {
                 }
             };
             // Two spellings that name one file on a case-insensitive disk.
-            let seen = changes
-                .iter()
-                .position(|c| c.path.to_lowercase() == path.to_lowercase());
+            let seen = changes.iter().position(|c| fold(&c.path) == fold(&path));
             if let Some(i) = seen
                 && changes[i].path != path
             {
@@ -75,7 +73,12 @@ impl Proposal {
                             changes.len() - 1
                         }
                     };
-                    let count = changes[i].after.matches(&old).count();
+                    // Overlapping matches count too: any of them could be meant.
+                    let text = &changes[i].after;
+                    let count = text
+                        .char_indices()
+                        .filter(|(at, _)| text[*at..].starts_with(&old))
+                        .count();
                     if count != 1 {
                         return err(format!(
                             "{path}: \"old\" must appear exactly once, it appears {count} times"
@@ -186,6 +189,11 @@ mod tests {
         assert!(build(vec![replace("a", "two", "2")]).is_err(), "twice");
         assert!(build(vec![replace("a", "three", "3")]).is_err(), "absent");
         assert!(build(vec![replace("a", "one", "one")]).is_err(), "no-op");
+        fs::write(dir.join("braces"), "}\n}\n}\n").unwrap();
+        assert!(
+            build(vec![replace("braces", "}\n}\n", "")]).is_err(),
+            "overlap"
+        );
         assert!(build(vec![create("a", "x")]).is_err(), "exists");
         assert!(build(vec![create("b", "1"), create("b", "2")]).is_err());
         assert!(build(vec![create("b", "1"), create("B", "2")]).is_err());

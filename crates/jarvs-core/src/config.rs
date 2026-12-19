@@ -5,9 +5,13 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cap_fs_ext::MetadataExt;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
 
+use crate::workspace::is_denied;
 use crate::{Error, Result, err};
 
 pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:11434";
@@ -97,20 +101,43 @@ pub fn check_workspace(dir: &Path, paths: &Paths) -> Result<PathBuf> {
     if root.parent().is_none() {
         return err("the filesystem root cannot be a workspace");
     }
-    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    if let Some(base) = BaseDirs::new() {
-        let home = canonical(base.home_dir());
-        if home.starts_with(&root) {
-            return err("the home folder (or a parent of it) cannot be a workspace");
-        }
+    if root
+        .components()
+        .any(|part| is_denied(&part.as_os_str().to_string_lossy()))
+    {
+        return err("a credential or repository-internals folder cannot be a workspace");
     }
+    // Compared by identity: one folder can have several paths (macOS firmlinks,
+    // bind mounts, case).
+    let chain = |p: &Path| -> Vec<(u64, u64)> {
+        p.canonicalize()
+            .unwrap_or_else(|_| p.to_path_buf())
+            .ancestors()
+            .filter_map(identity)
+            .collect()
+    };
+    let me = identity(&root).ok_or_else(|| Error("cannot inspect the workspace".into()))?;
+    if let Some(base) = BaseDirs::new()
+        && chain(base.home_dir()).contains(&me)
+    {
+        return err("the home folder (or a parent of it) cannot be a workspace");
+    }
+    let above_me = chain(&root);
     for own in [&paths.config_dir, &paths.data_dir] {
-        let own = canonical(own);
-        if own.starts_with(&root) || root.starts_with(&own) {
+        if chain(own).contains(&me) || identity(own).is_some_and(|id| above_me.contains(&id)) {
             return err("the workspace cannot overlap jarvS's own config or data folder");
         }
     }
     Ok(root)
+}
+
+/// Device and file number of a folder, if it exists.
+fn identity(dir: &Path) -> Option<(u64, u64)> {
+    let meta = Dir::open_ambient_dir(dir, ambient_authority())
+        .ok()?
+        .dir_metadata()
+        .ok()?;
+    Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(test)]
@@ -133,6 +160,15 @@ mod tests {
         assert!(check_workspace(Path::new("/"), &paths).is_err());
         assert!(check_workspace(BaseDirs::new().unwrap().home_dir(), &paths).is_err());
         assert!(check_workspace(&base.join("missing"), &paths).is_err());
+        fs::create_dir_all(base.join(".aws")).unwrap();
+        assert!(check_workspace(&base.join(".aws"), &paths).is_err());
+        // The same home folder under macOS's other path.
+        let home = BaseDirs::new().unwrap().home_dir().to_path_buf();
+        let firmlink =
+            Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap_or(&home));
+        if cfg!(target_os = "macos") && firmlink.is_dir() {
+            assert!(check_workspace(&firmlink, &paths).is_err());
+        }
     }
 
     #[test]

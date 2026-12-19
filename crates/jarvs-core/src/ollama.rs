@@ -61,7 +61,7 @@ impl Ollama {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(600)))
+            .timeout_global(Some(Duration::from_secs(86_400)))
             .build()
             .into();
         Ok(Self {

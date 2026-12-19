@@ -14,6 +14,7 @@ use crate::{Error, Result, err};
 
 pub const FILE_LIMIT: u64 = 1_000_000;
 const WALK_LIMIT: usize = 5_000;
+const LIST_LIMIT: usize = 500;
 
 const DENIED_NAMES: &[&str] = &[
     ".env",
@@ -25,10 +26,11 @@ const DENIED_NAMES: &[&str] = &[
     ".npmrc",
     ".git-credentials",
     "auth_info_baileys",
+    "credentials",
     "credentials.json",
 ];
-const DENIED_PREFIXES: &[&str] = &[".env.", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
-const DENIED_SUFFIXES: &[&str] = &[".pem", ".key", ".p12", ".pfx", "_token.json"];
+const DENIED_PREFIXES: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const DENIED_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "_token.json"];
 /// Not searched or listed recursively: large and generated.
 const SKIPPED_IN_SEARCH: &[&str] = &["target", "node_modules", ".venv", "__pycache__"];
 
@@ -56,10 +58,13 @@ fn check_component(part: &str) -> std::result::Result<(), &'static str> {
     {
         return Err("character not allowed in a file name");
     }
+    if part.chars().any(crate::render::hidden) {
+        return Err("invisible character in a file name");
+    }
     if part.ends_with('.') || part.ends_with(' ') {
         return Err("name ends with a dot or space");
     }
-    let lower = part.to_lowercase();
+    let lower = fold(part);
     let stem = lower.split('.').next().unwrap_or("").trim_end();
     let reserved = matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
         || (stem.len() == 4
@@ -76,16 +81,53 @@ fn check_component(part: &str) -> std::result::Result<(), &'static str> {
     {
         return Err("Windows short names are not accepted");
     }
-    if is_denied(&lower) {
+    if is_denied(part) {
         return Err("looks like a credential or repository internals");
     }
     Ok(())
 }
 
-fn is_denied(lower: &str) -> bool {
-    DENIED_NAMES.contains(&lower)
-        || DENIED_PREFIXES.iter().any(|p| lower.starts_with(p))
-        || DENIED_SUFFIXES.iter().any(|s| lower.ends_with(s))
+/// Case folding at least as wide as APFS and NTFS: `ſ` and `ß` open `s` files.
+pub(crate) fn fold(name: &str) -> String {
+    name.to_uppercase().to_lowercase()
+}
+
+pub(crate) fn is_denied(name: &str) -> bool {
+    let name = fold(name);
+    // An extensionless or `.pub` file called id_something is an SSH key.
+    let ssh_key = name.starts_with("id_") && (!name.contains('.') || name.ends_with(".pub"));
+    ssh_key
+        || DENIED_NAMES.contains(&name.as_str())
+        || DENIED_PREFIXES.iter().any(|p| name.starts_with(p))
+        || DENIED_SUFFIXES.iter().any(|s| name.ends_with(s))
+}
+
+/// The filesystem may treat two spellings as one file. Only the spelling stored
+/// on disk is accepted, so a path means what it says. Missing names pass.
+fn exact(dir: &Dir, name: &str) -> Result<()> {
+    match dir.symlink_metadata(name) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => err(format!("{name}: {e}")),
+        Ok(_) => {
+            for entry in dir.entries()? {
+                if entry?.file_name() == name {
+                    return Ok(());
+                }
+            }
+            err(format!(
+                "{name}: not spelled as on disk; use the name from a listing"
+            ))
+        }
+    }
+}
+
+/// Make a new or renamed entry survive power loss, where the OS allows it.
+fn sync_folder(dir: &Dir) {
+    if cfg!(unix)
+        && let Ok(folder) = dir.open(".")
+    {
+        let _ = folder.sync_all();
+    }
 }
 
 fn no_follow() -> OpenOptions {
@@ -114,10 +156,12 @@ impl Workspace {
                     _ => {}
                 }
             }
+            exact(&dir, part)?;
             dir = dir
                 .open_dir_nofollow(part)
                 .map_err(|e| Error(format!("{path}: cannot enter {part:?}: {e}")))?;
         }
+        exact(&dir, name)?;
         Ok((dir, name))
     }
 
@@ -171,9 +215,12 @@ impl Workspace {
             match dir.symlink_metadata(part) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
                 Err(e) => return Err(e.into()),
-                Ok(_) if i + 1 == parts.len() => return Ok(true),
-                Ok(_) => dir = dir.open_dir_nofollow(part)?,
+                Ok(_) => exact(&dir, part)?,
             }
+            if i + 1 == parts.len() {
+                return Ok(true);
+            }
+            dir = dir.open_dir_nofollow(part)?;
         }
         Ok(false)
     }
@@ -184,6 +231,7 @@ impl Workspace {
             return Ok(dir);
         }
         for part in components(path.trim_end_matches('/'))? {
+            exact(&dir, part)?;
             dir = dir
                 .open_dir_nofollow(part)
                 .map_err(|e| Error(format!("{path}: {e}")))?;
@@ -211,11 +259,17 @@ impl Workspace {
     /// Names in one folder; folders end with `/`. Links and denied names are
     /// left out.
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
-        Ok(Self::entries(&self.open_folder(path)?)?
+        let entries = Self::entries(&self.open_folder(path)?)?;
+        let total = entries.len();
+        let mut names: Vec<String> = entries
             .into_iter()
-            .take(500)
+            .take(LIST_LIMIT)
             .map(|(name, is_dir)| if is_dir { name + "/" } else { name })
-            .collect())
+            .collect();
+        if total > LIST_LIMIT {
+            names.push(format!("[{} more not shown]", total - LIST_LIMIT));
+        }
+        Ok(names)
     }
 
     /// Case-insensitive search of file names and contents, as `path:line: text`.
@@ -225,21 +279,27 @@ impl Workspace {
             return err("empty search");
         }
         let mut hits = Vec::new();
-        let mut seen = 0;
-        let mut stack = vec![(self.root.try_clone()?, String::new())];
-        while let Some((dir, prefix)) = stack.pop() {
-            for (name, is_dir) in Self::entries(&dir)? {
+        let (mut seen, mut skipped, mut cut) = (0, 0, false);
+        let mut folders = vec![String::new()];
+        'walk: while let Some(folder) = folders.pop() {
+            let Ok(dir) = self.open_folder(&folder) else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(entries) = Self::entries(&dir) else {
+                skipped += 1;
+                continue;
+            };
+            for (name, is_dir) in entries {
                 seen += 1;
                 if seen > WALK_LIMIT || hits.len() >= limit {
-                    hits.push("[search stopped early: narrow the query]".into());
-                    return Ok(hits);
+                    cut = true;
+                    break 'walk;
                 }
-                let shown = format!("{prefix}{name}");
+                let shown = format!("{folder}{name}");
                 if is_dir {
-                    if !SKIPPED_IN_SEARCH.contains(&name.as_str())
-                        && let Ok(child) = dir.open_dir_nofollow(&name)
-                    {
-                        stack.push((child, shown + "/"));
+                    if !SKIPPED_IN_SEARCH.contains(&name.as_str()) {
+                        folders.push(shown + "/");
                     }
                     continue;
                 }
@@ -252,15 +312,22 @@ impl Workspace {
                     continue;
                 };
                 for (number, line) in text.lines().enumerate() {
-                    if hits.len() >= limit {
-                        break;
-                    }
                     if line.to_lowercase().contains(&needle) {
+                        if hits.len() >= limit {
+                            cut = true;
+                            break 'walk;
+                        }
                         let line: String = line.chars().take(200).collect();
                         hits.push(format!("{shown}:{}: {line}", number + 1));
                     }
                 }
             }
+        }
+        if cut {
+            hits.push("[search stopped early: more may exist, narrow the query]".into());
+        }
+        if skipped > 0 {
+            hits.push(format!("[{skipped} folder(s) could not be read]"));
         }
         Ok(hits)
     }
@@ -279,6 +346,7 @@ impl Workspace {
             let _ = dir.remove_file(name);
             return err(format!("{path}: {e}"));
         }
+        sync_folder(&dir);
         Ok(())
     }
 
@@ -300,18 +368,27 @@ impl Workspace {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         );
-        let write = || -> io::Result<()> {
-            let mut out = dir.open_with(&temp, no_follow().write(true).create_new(true))?;
+        let mut options = no_follow();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        cap_std::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // A failure here means the name is not ours: leave it alone.
+        let out = dir
+            .open_with(&temp, &options)
+            .map_err(|e| Error(format!("{path}: {e}")))?;
+        let write = |mut out: File| -> io::Result<()> {
             out.write_all(content.as_bytes())?;
             out.set_permissions(permissions)?;
             out.sync_all()?;
             drop(out);
             dir.rename(&temp, &dir, name)
         };
-        write().map_err(|e| {
+        write(out).map_err(|e| {
             let _ = dir.remove_file(&temp);
             Error(format!("{path}: {e}"))
-        })
+        })?;
+        sync_folder(&dir);
+        Ok(())
     }
 }
 
@@ -388,6 +465,62 @@ pub(crate) mod tests {
             fs::read_to_string(base.join("outside.txt")).unwrap(),
             "private"
         );
+    }
+
+    /// On case-insensitive disks these spellings open the denied names.
+    #[test]
+    fn refuses_lookalike_spellings() {
+        let (ws, base) = fixture();
+        fs::create_dir_all(base.join("ws/.ssh")).unwrap();
+        fs::write(base.join("ws/.ssh/id_rsa"), "KEY").unwrap();
+        fs::write(base.join("ws/credentials.json"), "{}").unwrap();
+        for path in [
+            ".\u{17f}sh/id_r\u{17f}a",
+            ".\u{df}h/id_rsa",
+            ".SSH/id_rsa",
+            "credential\u{17f}.json",
+            ".envrc",
+            ".env~",
+            ".env_local",
+            "prod.env",
+            "id_github",
+            "ID_work",
+            "credentials",
+            "a\u{200b}.txt",
+        ] {
+            assert!(ws.read(path).is_err(), "{path:?}");
+            assert!(ws.create(path, "x").is_err(), "{path:?}");
+        }
+        assert!(ws.read("A.txt").is_err(), "spelling on disk only");
+        // On a case-sensitive disk this is simply a different, new file.
+        if base.join("ws/A.TXT").exists() {
+            assert!(ws.create("A.TXT", "x").is_err());
+        }
+        assert_eq!(
+            fs::read_to_string(base.join("ws/a.txt")).unwrap(),
+            "Hello\nworld\n"
+        );
+        assert!(ws.create("id_utils.py", "x").is_ok());
+    }
+
+    #[test]
+    fn cut_lists_and_searches_say_so() {
+        let (ws, base) = fixture();
+        for i in 0..600 {
+            fs::create_dir_all(base.join(format!("ws/many/d{i:03}"))).unwrap();
+            fs::write(base.join(format!("ws/many/d{i:03}/f")), "needle\n").unwrap();
+        }
+        assert!(
+            ws.list("many")
+                .unwrap()
+                .last()
+                .unwrap()
+                .contains("100 more")
+        );
+        let hits = ws.search("needle", 100).unwrap();
+        assert_eq!(hits.len(), 101);
+        assert!(hits.last().unwrap().contains("stopped early"));
+        assert_eq!(ws.search("needle", 1000).unwrap().len(), 600);
     }
 
     #[test]
@@ -471,7 +604,7 @@ pub(crate) mod tests {
                 .iter()
                 .any(|h| h.contains("outside"))
         );
-        assert!(ws.read("A.TXT").is_ok(), "case-insensitive disk");
+        assert!(ws.read("A.TXT").is_err(), "only the spelling on disk");
         assert!(ws.read("ENV~1").is_err());
     }
 

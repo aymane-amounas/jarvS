@@ -19,20 +19,21 @@ The OS account is trusted. **A process already running as you can edit jarvS's c
 | Threat | Control | Test |
 |---|---|---|
 | Model asks for an action that does not exist | Closed Rust enum, strict schema, unknown fields rejected | malformed-output corpus |
-| Path traversal, symlink or parent swap | All access relative to an open directory handle (`cap-std`); no check-then-open by path | swap-race tests on each OS |
+| Path traversal, symlink or parent swap | All access relative to an open directory handle (`cap-std`), no link followed, each name must match the spelling on disk | traversal and link tests on every OS; a parent-swap race test for file creation on Linux and macOS |
 | Windows path tricks: reparse points, `:` streams, reserved names, trailing dot or space | Reject by component before opening | Windows CI |
 | Hard link to a file outside | Refuse files with more than one link (Unix and Windows) | link tests |
-| Secrets sent to the model | Deny exact names and extensions (`.env*`, `*.pem`, `*.key`, `id_*`, `.ssh`, `.aws`, `.gnupg`, `.netrc`, `.npmrc`, `.git`). A name list cannot catch a secret inside an ordinary file | list tests |
+| Secrets sent to the model | Refuse `.git`, `.ssh`, `.aws`, `.gnupg`, `.netrc`, `.npmrc`, `.git-credentials`, `credentials`, names starting or ending in `.env`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*_token.json`, `id_rsa*` and the other SSH key names, and extensionless or `.pub` `id_*`, under any case folding. A name list cannot catch a secret inside an ordinary file | list and look-alike tests |
 | Approval of something other than what is shown | Proposal stored once; digest covers paths, before-hashes and new bytes; apply reads only the stored bytes | tamper and stale-file tests |
-| Diff that lies on screen: terminal escapes, bidirectional overrides | Render control and bidi characters as visible escapes; never truncate a diff | hostile-content tests |
+| Diff that lies on screen: terminal escapes, bidirectional and invisible characters, lone carriage returns, a model note posing as output | Escape them; quote model text line by line; never shorten a diff | hostile-content tests |
 | File changed between proposal and approval | Compare before-hash at apply; refuse if different | concurrent-edit test |
-| Approval reused | One state transition `pending → applying`, in one database transaction | double-approve test |
+| Approval reused, typed ahead, or given without seeing the diff | One `pending → applying` transition; at a terminal you type the start of the digest, and only when the diff itself is on screen | double-approve test |
+| Two approvals on one folder at once | A per-workspace lock across the check and the writes | concurrent-approval test |
 | Model overwrites a file it only partly read | There is no full rewrite: a change is an exact replacement or a new file. Cut reads say so | ambiguity and excerpt tests |
-| Instructions planted in a file | The model has no action that sends data or applies anything; content is passed as tool results, never as system text. Residual risk: it can mislead you in its answer or propose a bad diff | injected-document tests |
+| Instructions planted in a file | The model has no action that sends data or applies anything; content arrives as tool results, never as system text. **Residual risk: small models do follow planted instructions and will propose what they say. Read the diff** | injected-document test |
 | Workspace content leaves the machine | Endpoint must be a loopback address; no proxy, no redirects; cloud-backed Ollama models refused | endpoint and model tests |
-| Runaway loop | Caps on model turns, bytes read and wall time; repeated actions refused | stub-model tests |
+| Runaway loop | Caps on model turns and wall time; repeated actions refused | stub-model tests |
 | Failure reported as success | States come from runtime results only; no model judge | fault injection |
-| Crash mid-apply | Intent recorded before writing; on restart each file is compared with before and after hashes and marked applied, not applied or unknown | kill tests |
+| Crash mid-apply | Intent recorded before writing; on restart each file is compared with before and after, giving applied, not applied, partial or unknown | simulated by setting the state and the files; no process is killed mid-write |
 | Audit cannot be written | No effect happens: the intent record must commit first | read-only database test (disk-full not simulated) |
 
 ## Stated limits

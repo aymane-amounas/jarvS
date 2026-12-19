@@ -30,7 +30,7 @@ Cost of the change: the planner is rewritten and prompts must be re-tuned on sma
 2. Each turn the model returns one JSON object matching a schema sent in Ollama's `format` field. Rust validates it again; schema enforcement by the model server is not trusted.
 3. Actions: `list`, `read` (with range), `search`, `propose`, `answer`. That is all.
 4. `propose` contains exact-match replacements or new files. Deletion and rename are out of v1.
-5. A run ends at `answer` or `propose`, or when a budget is hit (20 turns, 2 MB read, 10 minutes). Repeating an action is refused, and three refusals in a row end the run.
+5. A run ends at `answer` or `propose`, or when a budget is hit (20 turns, 10 minutes). Repeating an action is refused, and three refusals in a row end the run.
 
 There is no model judge and no "success" state.
 

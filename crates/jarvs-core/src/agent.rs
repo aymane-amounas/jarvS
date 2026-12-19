@@ -39,7 +39,6 @@ Rules:
 #[derive(Debug, Clone, Copy)]
 pub struct Budget {
     pub turns: usize,
-    pub bytes: usize,
     pub time: Duration,
 }
 
@@ -47,7 +46,6 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             turns: 20,
-            bytes: 2_000_000,
             time: Duration::from_secs(600),
         }
     }
@@ -113,7 +111,7 @@ fn listing(lines: Vec<String>) -> String {
 }
 
 /// Drop the oldest tool results when the conversation gets long.
-fn trim(messages: &mut [Value]) {
+fn trim(messages: &mut [Value], done: &mut Vec<(usize, Action)>) {
     let size = |m: &[Value]| -> usize {
         m.iter()
             .map(|v| v["content"].as_str().map_or(0, str::len))
@@ -124,6 +122,7 @@ fn trim(messages: &mut [Value]) {
         if messages[i]["role"] == "user" {
             messages[i]["content"] =
                 json!("[earlier result removed to save space; read it again if needed]");
+            done.retain(|(at, _)| *at != i);
         }
         i += 1;
     }
@@ -189,32 +188,30 @@ impl Agent<'_> {
         progress: &mut dyn FnMut(&str),
     ) -> std::result::Result<Outcome, (&'static str, crate::Error)> {
         let failed = |e| (FAILED, e);
-        let deadline = Instant::now() + self.budget.time;
+        let now = Instant::now();
+        let deadline = now.checked_add(self.budget.time).unwrap_or(now);
         let top = listing(self.workspace.list("").map_err(failed)?);
         let mut messages = vec![
             json!({"role": "system", "content": SYSTEM}),
             json!({"role": "user", "content": format!("Task: {task}\n\nWorkspace root contains:\n{top}")}),
         ];
-        let (mut bad, mut read_bytes, mut done) = (0, 0, Vec::new());
+        let (mut bad, mut done) = (0, Vec::new());
         for _ in 0..self.budget.turns {
-            trim(&mut messages);
+            trim(&mut messages, &mut done);
             let reply = self.ask(messages.clone(), deadline)?;
             messages.push(json!({"role": "assistant", "content": reply}));
             let step = action::parse(&reply).and_then(|a| {
-                if done.contains(&a) {
+                if done.iter().any(|(_, earlier)| *earlier == a) {
                     return err("you already did that; use its result, then answer or propose");
                 }
-                done.push(a.clone());
+                // Its result will be the message after the reply just stored.
+                done.push((messages.len(), a.clone()));
                 self.step(a, progress)
             });
             let result = match step {
                 Ok(Step::Done(outcome)) => return Ok(outcome),
                 Ok(Step::Result(what, text)) => {
                     bad = 0;
-                    read_bytes += text.len();
-                    if read_bytes > self.budget.bytes {
-                        return Err((FAILED, crate::Error("read budget used up".into())));
-                    }
                     store
                         .event(id, "action", json!({"did": what, "bytes": text.len()}))
                         .map_err(failed)?;
@@ -302,7 +299,14 @@ mod tests {
             messages.push(json!({"role": "assistant", "content": "{}"}));
             messages.push(json!({"role": "user", "content": "x".repeat(CHUNK_BYTES)}));
         }
-        trim(&mut messages);
+        let mut done = vec![(
+            3,
+            Action::List {
+                path: String::new(),
+            },
+        )];
+        trim(&mut messages, &mut done);
+        assert!(done.is_empty(), "a removed result can be asked for again");
         assert!(
             messages[3]["content"]
                 .as_str()

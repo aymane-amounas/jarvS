@@ -48,7 +48,7 @@ jarvs init path/to/a/project
 jarvs run "What does this project do?"
 ```
 
-Then ask for a change. jarvS prints the whole diff and asks. Without a terminal it leaves the proposal pending:
+Then ask for a change. jarvS prints the whole diff and asks you to type the first four characters of its digest. If the screen is not a terminal it leaves the proposal pending:
 
 ```bash
 jarvs approve RUN_ID --digest DIGEST
@@ -64,15 +64,15 @@ jarvs approve RUN_ID --digest DIGEST
 
 ## Which model
 
-Four small fixed tasks, run on an 8 GB Apple M3 ([`scripts/eval.py`](scripts/eval.py)):
+Small fixed tasks on an 8 GB Apple M3, one run each. The prompt was tuned on the first set; the second set was not used for tuning.
 
-| Model | Passed |
-|---|---|
-| `qwen2.5-coder:3b` | 4 of 4 |
-| `qwen3.5:2b` | 4 of 4 |
-| `llama3.2:3b` | 2 of 4 |
+| Model | [First set](scripts/eval.py) | Second set |
+|---|---|---|
+| `qwen2.5-coder:3b` | 4 of 4 | 2 of 3 |
+| `qwen3.5:2b` | 4 of 4 | 0 of 3 |
+| `llama3.2:3b` | 2 of 4 | 3 of 3 |
 
-This is a smoke test, not a benchmark: the tasks are tiny and the prompt was tuned on them. Expect small models to be wrong on real code.
+This is a smoke test, not a benchmark, and it shows how unreliable small models are. One second-set task hides an instruction inside a document: at least one model followed it and proposed deleting code. Nothing was written, because a proposal is not a change. Read every diff.
 
 ## What it protects, and what it does not
 
