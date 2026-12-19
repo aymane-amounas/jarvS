@@ -1,8 +1,8 @@
 # jarvS v1: platform support
 
-Status: a target list. **No v1 target is built or tested.** A target is advertised only after its native tests and clean-install smoke test pass.
+Each target is tested, built and smoke-tested natively in CI before it is released. No target has been tried with a real model except macOS arm64.
 
-| Target | CI runner (native) | Artifact | Minimum OS (proposed) |
+| Target | CI runner (native) | Artifact | Minimum OS (not verified) |
 |---|---|---|---|
 | Linux x86_64, static musl | `ubuntu-22.04` | `.tar.gz` | kernel 5.6 |
 | Linux aarch64, static musl | `ubuntu-22.04-arm` | `.tar.gz` | kernel 5.6 |
@@ -18,8 +18,8 @@ Status: a target list. **No v1 target is built or tested.** A target is advertis
 
 ## Releases
 
-- Evaluate [`cargo-dist`](https://github.com/axodotdev/cargo-dist) (0.34.0 is current) with a spike that must produce all six targets; write a plain matrix workflow only if it cannot.
+- A plain GitHub Actions workflow builds the archives: all six targets have native runners and no installers are generated. `cargo-dist` was considered and not spiked; revisit it for package managers.
 - Each release: semantic version, changelog, SHA-256 per archive, `jarvs --version` with commit hash, install, upgrade and uninstall steps.
 - Unsigned at first. macOS and Windows will warn; the docs say so. Signing needs certificates the owner does not have in this repository.
-- Database carries a schema version; migrate forward after copying the old file. Rollback means reinstalling the previous version and restoring that copy.
+- The database carries a schema version and an older binary refuses a newer database. Rollback means installing the previous version with an empty data folder; no migration exists yet.
 - Tags and releases are created only when the owner says so.

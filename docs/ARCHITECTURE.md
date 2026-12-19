@@ -1,6 +1,6 @@
 # jarvS v1 architecture
 
-Status: proposed, awaiting owner approval. The v0.1.0 design is in this file's history at commit `1d37ec6`.
+Implemented in 0.2.0. The v0.1.0 design is in this file's history at commit `1d37ec6`.
 
 ## Decision: one Rust binary, no Python
 
@@ -30,7 +30,7 @@ Cost of the change: the planner is rewritten and prompts must be re-tuned on sma
 2. Each turn the model returns one JSON object matching a schema sent in Ollama's `format` field. Rust validates it again; schema enforcement by the model server is not trusted.
 3. Actions: `list`, `read` (with range), `search`, `propose`, `answer`. That is all.
 4. `propose` contains exact-match replacements or new files. Deletion and rename are out of v1.
-5. A run ends at `answer` or `propose`, or when a budget is hit (defaults: 20 turns, 40 tool calls, 2 MB read, 10 minutes).
+5. A run ends at `answer` or `propose`, or when a budget is hit (20 turns, 2 MB read, 10 minutes). Repeating an action is refused, and three refusals in a row end the run.
 
 There is no model judge and no "success" state.
 
@@ -64,7 +64,7 @@ crates/jarvs-core/src/
   proposal.rs    diff, digest, apply, recovery
   store.rs       SQLite, migrations, retention
   render.rs      safe terminal text
-crates/jarvs/src/main.rs   commands only
+crates/jarvs-cli/src/main.rs   commands only
 ```
 
 `jarvs-platform` is folded in; hardware detection goes, and `doctor` reports only what it acts on.

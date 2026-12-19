@@ -1,167 +1,142 @@
-use std::collections::BTreeMap;
+//! One config file, one workspace, one model, one endpoint. No environment
+//! variable can change the workspace or the endpoint.
+
 use std::env;
-use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use jarvs_platform::AppPaths;
+use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
 
-use crate::permissions::Decision;
+use crate::{Error, Result, err};
 
-/// User settings, stored as TOML in the OS config directory. Every field has a
-/// default, so jarvS runs with no config file at all.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:11434";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
-    /// Root of the files agent tools may read and write.
-    pub workspace: Option<PathBuf>,
-    pub agent: AgentConfig,
-    pub providers: ProvidersConfig,
-    /// Per-tool overrides of the default policy, e.g. `write_file = "allow"`.
-    pub permissions: BTreeMap<String, Decision>,
+    pub workspace: PathBuf,
+    pub model: String,
+    #[serde(default = "default_endpoint")]
+    pub endpoint: String,
+    /// Finished runs older than this are deleted. 0 keeps them.
+    #[serde(default = "default_retention")]
+    pub retention_days: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentConfig {
-    /// Directory containing `ipc_worker.py` (the Python agent runtime).
-    pub python_dir: Option<PathBuf>,
-    /// Python interpreter; defaults to the project venv, then `python3`/`python`.
-    pub python: Option<PathBuf>,
-    pub task_timeout_secs: u64,
-    /// How long a tool call waits for the owner's approval before it is denied.
-    pub approval_timeout_secs: u64,
+fn default_endpoint() -> String {
+    DEFAULT_ENDPOINT.into()
 }
 
-impl Default for AgentConfig {
-    fn default() -> Self {
-        Self {
-            python_dir: None,
-            python: None,
-            task_timeout_secs: 1800,
-            approval_timeout_secs: 600,
-        }
+fn default_retention() -> u64 {
+    30
+}
+
+/// Where jarvS keeps its own files. `JARVS_CONFIG_DIR` and `JARVS_DATA_DIR`
+/// override them for portable installs and tests.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn discover() -> Result<Self> {
+        let dirs = ProjectDirs::from("dev", "jarvS", "jarvs")
+            .ok_or_else(|| Error("could not determine a home directory".into()))?;
+        let pick = |name: &str, default: &Path| {
+            env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| default.to_path_buf(), PathBuf::from)
+        };
+        Ok(Self {
+            config_dir: pick("JARVS_CONFIG_DIR", dirs.config_dir()),
+            data_dir: pick("JARVS_DATA_DIR", dirs.data_local_dir()),
+        })
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("jarvs.toml")
     }
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct ProvidersConfig {
-    pub ollama_host: String,
-}
-
-impl Default for ProvidersConfig {
-    fn default() -> Self {
-        Self {
-            ollama_host: "http://127.0.0.1:11434".into(),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ConfigError {
-    Io(PathBuf, std::io::Error),
-    Parse(PathBuf, String),
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(path, err) => write!(f, "cannot read {}: {err}", path.display()),
-            Self::Parse(path, err) => write!(f, "invalid config {}: {err}", path.display()),
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {}
 
 impl Config {
-    /// Load `path` if it exists, then apply environment overrides.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let mut config = match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
-                .map_err(|err| ConfigError::Parse(path.into(), err.to_string()))?,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(err) => return Err(ConfigError::Io(path.into(), err)),
+    pub fn load(paths: &Paths) -> Result<Self> {
+        let file = paths.config_file();
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return err("not set up yet: run `jarvs init <folder>`");
+            }
+            Err(e) => return err(format!("cannot read {}: {e}", file.display())),
         };
-        if let Some(dir) = env_path("JARVS_WORKSPACE") {
-            config.workspace = Some(dir);
-        }
-        if let Some(dir) = env_path("JARVS_PYTHON_DIR") {
-            config.agent.python_dir = Some(dir);
-        }
-        if let Some(host) = env::var("OLLAMA_HOST").ok().filter(|h| !h.is_empty()) {
-            config.providers.ollama_host = host;
-        }
+        let config: Self = toml::from_str(&text)
+            .map_err(|e| Error(format!("invalid config {}: {e}", file.display())))?;
+        check_workspace(&config.workspace, paths)?;
         Ok(config)
     }
 
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).expect("config always serializes")
-    }
-
-    pub fn workspace_dir(&self, paths: &AppPaths) -> PathBuf {
-        self.workspace
-            .clone()
-            .unwrap_or_else(|| paths.workspace_dir.clone())
-    }
-
-    /// The Python agent directory: configured, or found next to the working
-    /// directory or the executable (a source checkout).
-    pub fn python_dir(&self) -> Option<PathBuf> {
-        if let Some(dir) = &self.agent.python_dir {
-            return Some(dir.clone());
-        }
-        let starts = [env::current_dir().ok(), env::current_exe().ok()];
-        starts
-            .into_iter()
-            .flatten()
-            .flat_map(|start| start.ancestors().map(Path::to_path_buf).collect::<Vec<_>>())
-            .find(|dir| dir.join("ipc_worker.py").is_file())
-    }
-
-    pub fn python_interpreter(&self, python_dir: &Path) -> PathBuf {
-        if let Some(python) = &self.agent.python {
-            return python.clone();
-        }
-        let venv = if cfg!(windows) {
-            python_dir.join(".venv").join("Scripts").join("python.exe")
-        } else {
-            python_dir.join(".venv").join("bin").join("python")
-        };
-        if venv.is_file() {
-            return venv;
-        }
-        PathBuf::from(if cfg!(windows) { "python" } else { "python3" })
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        fs::create_dir_all(&paths.config_dir)?;
+        let text = toml::to_string_pretty(self).map_err(|e| Error(e.to_string()))?;
+        fs::write(paths.config_file(), text)?;
+        Ok(())
     }
 }
 
-fn env_path(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+/// The canonical form of a folder that is safe to hand to the model. Refuses
+/// the filesystem root, the home directory and anything overlapping jarvS's own
+/// config or state.
+pub fn check_workspace(dir: &Path, paths: &Paths) -> Result<PathBuf> {
+    let root = dir
+        .canonicalize()
+        .map_err(|e| Error(format!("workspace {}: {e}", dir.display())))?;
+    if !root.is_dir() {
+        return err(format!("workspace {} is not a folder", root.display()));
+    }
+    if root.parent().is_none() {
+        return err("the filesystem root cannot be a workspace");
+    }
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if let Some(base) = BaseDirs::new() {
+        let home = canonical(base.home_dir());
+        if home.starts_with(&root) {
+            return err("the home folder (or a parent of it) cannot be a workspace");
+        }
+    }
+    for own in [&paths.config_dir, &paths.data_dir] {
+        let own = canonical(own);
+        if own.starts_with(&root) || root.starts_with(&own) {
+            return err("the workspace cannot overlap jarvS's own config or data folder");
+        }
+    }
+    Ok(root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::tests::temp_dir;
 
     #[test]
-    fn missing_file_gives_defaults() {
-        let config = Config::load(Path::new("/definitely/not/here/config.toml")).unwrap();
-        assert_eq!(config.agent.task_timeout_secs, 1800);
-        assert!(config.permissions.is_empty());
+    fn refuses_root_home_and_own_state() {
+        let base = temp_dir("cfg");
+        let paths = Paths {
+            config_dir: base.join("own/config"),
+            data_dir: base.join("own/data"),
+        };
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        fs::create_dir_all(base.join("project")).unwrap();
+        assert!(check_workspace(&base.join("project"), &paths).is_ok());
+        assert!(check_workspace(&base.join("own"), &paths).is_err());
+        assert!(check_workspace(&paths.data_dir, &paths).is_err());
+        assert!(check_workspace(Path::new("/"), &paths).is_err());
+        assert!(check_workspace(BaseDirs::new().unwrap().home_dir(), &paths).is_err());
+        assert!(check_workspace(&base.join("missing"), &paths).is_err());
     }
 
     #[test]
-    fn round_trips_and_rejects_unknown_keys() {
-        let mut config = Config::default();
-        config
-            .permissions
-            .insert("write_file".into(), Decision::Allow);
-        let parsed: Config = toml::from_str(&config.to_toml()).unwrap();
-        assert_eq!(parsed, config);
-        assert!(toml::from_str::<Config>("typo_key = 1").is_err());
+    fn unknown_keys_are_rejected() {
+        assert!(toml::from_str::<Config>("workspace='/a'\nmodel='m'\ntypo=1").is_err());
     }
 }

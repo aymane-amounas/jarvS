@@ -1,6 +1,6 @@
 # jarvS v1: threat model
 
-Status: proposed. Describes what v1 must enforce, not what the current code does.
+Describes what 0.2 enforces.
 
 ## Assets
 
@@ -27,13 +27,13 @@ The OS account is trusted. **A process already running as you can edit jarvS's c
 | Diff that lies on screen: terminal escapes, bidirectional overrides | Render control and bidi characters as visible escapes; never truncate a diff | hostile-content tests |
 | File changed between proposal and approval | Compare before-hash at apply; refuse if different | concurrent-edit test |
 | Approval reused | One state transition `pending → applying`, in one database transaction | double-approve test |
-| Model overwrites a file it only partly read | Reads mark truncation; full rewrite allowed only after a full read; otherwise exact-match replacement | large-file test |
+| Model overwrites a file it only partly read | There is no full rewrite: a change is an exact replacement or a new file. Cut reads say so | ambiguity and excerpt tests |
 | Instructions planted in a file | The model has no action that sends data or applies anything; content is passed as tool results, never as system text. Residual risk: it can mislead you in its answer or propose a bad diff | injected-document tests |
 | Workspace content leaves the machine | Endpoint must be a loopback address; no proxy, no redirects; cloud-backed Ollama models refused | endpoint and model tests |
-| Runaway loop | Caps on model turns, tool calls, bytes read and wall time | stub-model tests |
+| Runaway loop | Caps on model turns, bytes read and wall time; repeated actions refused | stub-model tests |
 | Failure reported as success | States come from runtime results only; no model judge | fault injection |
 | Crash mid-apply | Intent recorded before writing; on restart each file is compared with before and after hashes and marked applied, not applied or unknown | kill tests |
-| Audit cannot be written | No effect happens: the intent record must commit first | disk-full, read-only tests |
+| Audit cannot be written | No effect happens: the intent record must commit first | read-only database test (disk-full not simulated) |
 
 ## Stated limits
 

@@ -1,6 +1,6 @@
 # jarvS v1: product specification
 
-Status: proposed, awaiting owner approval. Nothing here is built yet.
+Version 0.2.0 implements this. The measures below marked as targets are not all measured; see [verification](VERIFICATION.md).
 
 ## One sentence
 
@@ -31,7 +31,7 @@ No shell, script execution, tests, package installs, web access, browser, RSS, W
 | `jarvs approve ID` / `jarvs reject ID` | Decide a pending proposal |
 | `jarvs history` | Past runs and their states |
 | `jarvs forget [ID\|--all]` | Delete stored state |
-| `jarvs model pull NAME` | Explicit download, size shown first |
+| `jarvs model list` / `model pull NAME` | Local models; explicit download with a size warning |
 
 ## Acceptance
 
@@ -45,4 +45,4 @@ No shell, script execution, tests, package installs, web access, browser, RSS, W
 
 ## The open risk
 
-There is no evidence yet that anyone wants this. Existing agents already offer approval modes and local models. The narrower claim (never executes anything, one binary, approval bound to exact bytes) is testable but untested. Before release work starts (Phase 5), five people outside the project try the Phase 2 build. If they would not use it again, stop and rethink the product, not the packaging.
+There is no evidence yet that anyone wants this. Existing agents already offer approval modes and local models. The narrower claim (never executes anything, one binary, approval bound to exact bytes) is testable but untested. Five people outside the project should try it. The owner chose to publish before that, so releases stay pre-releases until it happens. If they would not use it again, rethink the product, not the packaging.

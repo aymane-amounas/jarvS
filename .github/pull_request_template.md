@@ -10,7 +10,7 @@
 
 - [ ] `cargo fmt --all --check` and `cargo clippy --all-targets --locked -- -D warnings` are clean
 - [ ] `cargo test --all --locked` passes
-- [ ] `python -m pytest -q tests` and `ruff check` pass
+- [ ] Model-facing changes: `scripts/eval.py` results included
 - [ ] Docs and README updated if behavior changed
 - [ ] No planned behavior described as implemented
 - [ ] No secrets, tokens, or personal data in code, tests, or logs
