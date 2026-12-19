@@ -1,98 +1,86 @@
-# jarvS architecture
+# jarvS v1 architecture
 
-jarvS started as a Python prototype and is moving to a Rust runtime that hosts
-that same Python agent. The idea is that Rust owns everything sensitive or
-long-lived, and Python keeps only the reasoning it was already good at.
+Status: proposed, awaiting owner approval. The v0.1.0 design is in this file's history at commit `1d37ec6`.
+
+## Decision: one Rust binary, no Python
 
 ```
-            ┌──────────────────────── jarvs (Rust) ─────────────────────────┐
- CLI ──────▶│ config ─ platform (paths, hardware) ─ permissions ─ audit log │
- (later:    │                      │                                         │
- API, chat) │              worker supervisor ── ToolGate ── workspace guard  │
-            └──────────────────────┼─────────────────────────────────────────┘
-                     JSON lines on stdin/stdout (docs/IPC_PROTOCOL.md)
-            ┌──────────────────────┼──────── ipc_worker.py (Python) ──────────┐
-            │  graph agent (LangGraph) ── every tool call ──▶ tool.request    │
-            └─────────────────────────────────────────────────────────────────┘
+you ── jarvs (one process)
+        ├─ agent loop ──HTTP, loopback only──> Ollama
+        ├─ policy: what the model may ask for
+        ├─ workspace: directory-handle access
+        ├─ proposals: diff, digest, approve, apply
+        └─ store: SQLite (runs, events, proposals)
 ```
 
-## Workspace layout
-
-| Path | Contents |
-|---|---|
-| `crates/jarvs-platform` | OS conventions: app directories (`directories`), hardware and model-size suggestion (`sysinfo`, `nvidia-smi`) |
-| `crates/jarvs-core` | Config (TOML), permission policy, workspace guard, audit log, IPC types, worker supervisor, native tools |
-| `crates/jarvs-cli` | The `jarvs` binary |
-| `ipc_worker.py` | Python side of the bridge; hosts the `graph` agent and a dependency-free `selftest` agent |
-| other `*.py`, `tools/`, `channels/` | The original Python implementation, preserved |
-
-There are three crates here, not the twelve the vision document sketched. I
-split a crate off when a second consumer actually needs it (the API server, a
-Tauri shell), not before that.
-
-## Ownership during the migration
-
-I wanted every responsibility to have exactly one owner, so there is no question
-about who decides what.
-
-| Responsibility | Owner now | Target |
+| | Keep Python + LangGraph | Rust only |
 |---|---|---|
-| Tool permission decisions | **Rust** (`permissions.rs`) | Rust |
-| Workspace confinement for file tools | **Rust** (`workspace.rs`) | Rust |
-| File read/write, system state | **Rust** (native tools) | Rust |
-| Web search, news search, fetch | **Rust** (`web.rs`; local/private addresses blocked on every redirect hop) | Rust |
-| Custom tools, package install, project checks, add_goal, notify_owner | Python after approval; custom tools use the platform backend in [SECURITY.md](SECURITY.md), other delegated tools retain account rights | Port or isolate (P3) |
-| Owner approvals | **Rust** (`approvals.rs`): terminal prompt, or queue answered with `jarvs approve` | Rust; dashboard/chat later |
-| Shell | Nobody: denied, no override | Only with real OS isolation |
-| App paths, hardware detection | **Rust** | Rust |
-| Agent planning/reasoning (LangGraph) | Python | Python until P9 shows a measurable reason to port |
-| LLM calls | Python (`llm.py`) | Rust provider layer (P4) |
-| Scheduling loop, worker restarts | **Rust** (`jarvs daemon`) drives each step | Rust |
-| Queue/mission selection logic | Python (`worker.run_next`, `memory.py`), always run under the gate | Rust (P6) |
-| WhatsApp | Python + Node (Baileys) | Same code behind the Rust channel interface (P5) |
+| What it gives | An existing graph of decide, plan, act, check, reflect, report | A loop of model turn, validated tool call, result |
+| Used in v0.1 | The graph. The checkpointer writes state nothing ever resumes | |
+| Ship | Interpreter, venv, unpinned packages, per-OS | One executable |
+| Boundary | IPC protocol, two processes, two workspace settings, two Ollama settings | A function call |
 
-Delegation is deliberately limited to approval-only tools. Every delegated tool
-needs the owner's explicit yes per call. Except for custom tools, an approved
-delegated tool still runs in Python with the account's rights. Custom Python
-tools use the platform-specific isolation described in [SECURITY.md](SECURITY.md),
-and execution fails closed where no backend is available.
+Nothing in the three v1 features needs Python. Revisit only if a measured task success rate shows the simple loop is not enough.
 
-Every agent entry point is mediated. `jarvs run` runs one task, and `jarvs
-daemon` runs the queue/mission loop that WhatsApp messages feed (`channels/wa.py`
-only enqueues). `worker.py` refuses to run the agent itself unless
-`JARVIS_LEGACY_UNMEDIATED=1` is set, which is there as a deliberate escape hatch,
-not a normal path.
+Cost of the change: the planner is rewritten and prompts must be re-tuned on small models. That is the main technical unknown, so Phase 2 measures it first.
 
-## Paths
+## The loop
 
-`AppPaths::discover()` follows each OS's own conventions:
+1. The system prompt is fixed in the binary. File contents arrive only as tool results.
+2. Each turn the model returns one JSON object matching a schema sent in Ollama's `format` field. Rust validates it again; schema enforcement by the model server is not trusted.
+3. Actions: `list`, `read` (with range), `search`, `propose`, `answer`. That is all.
+4. `propose` contains exact-match replacements or new files. Deletion and rename are out of v1.
+5. A run ends at `answer` or `propose`, or when a budget is hit (defaults: 20 turns, 40 tool calls, 2 MB read, 10 minutes).
 
-| | macOS | Linux | Windows |
-|---|---|---|---|
-| config | `~/Library/Application Support/dev.jarvS.jarvs` | `~/.config/jarvs` | `%APPDATA%\jarvS\jarvs\config` |
-| data, logs, workspace | `~/Library/Application Support/dev.jarvS.jarvs` | `~/.local/share/jarvs` | `%LOCALAPPDATA%\jarvS\jarvs\data` |
+There is no model judge and no "success" state.
 
-`JARVS_CONFIG_DIR` and `JARVS_DATA_DIR` override them, which is handy for
-portable installs and tests. The agent's workspace defaults to `<data>/workspace`,
-kept separate from jarvS's own files. Legacy agent state (`state.db`,
-`missions.yaml`) stays in `JARVIS_HOME` until P6 migrates it.
+## Run states
 
-## Dependencies chosen (and not)
+```
+running ─> answered
+        ─> pending ─> applying ─> applied | partially_applied | apply_failed
+                   ─> rejected | expired | stale
+        ─> failed | cancelled | timed_out | interrupted
+```
 
-These are the crates I pulled in, and why:
+`pending` holds no waiting process, so there is no approval timeout to race and nothing to resume after a restart.
+
+## Applying a proposal
+
+1. In one transaction: check `pending`, recompute the digest, write the intent event, set `applying`.
+2. Per file: open the parent through the workspace handle, hash the current file, refuse if it differs.
+3. Write a temporary file with create-new (never follow an existing entry), copy permissions, sync, rename.
+4. Record that file's actual result. The final state is derived from those records.
+
+## Modules
+
+```
+crates/jarvs-core/src/
+  config.rs      one workspace, one endpoint, one model
+  ollama.rs      health, model list and details, chat
+  agent.rs       loop and budgets
+  action.rs      the schema and its validation
+  workspace.rs   every filesystem read and write
+  proposal.rs    diff, digest, apply, recovery
+  store.rs       SQLite, migrations, retention
+  render.rs      safe terminal text
+crates/jarvs/src/main.rs   commands only
+```
+
+`jarvs-platform` is folded in; hardware detection goes, and `doctor` reports only what it acts on.
+
+## Dependencies
 
 | Crate | Why |
 |---|---|
-| `clap` | CLI parsing; standard, derive API |
-| `ureq` | Blocking HTTP for native web tools; small, rustls by default, no async runtime needed |
-| `ctrlc` (with `termination`) | Ctrl-C and SIGTERM handling for cancel and daemon shutdown |
-| `serde`, `serde_json`, `toml` | Config and IPC; no alternative worth considering |
-| `sysinfo` (features `system`, `disk` only) | Cross-platform RAM/CPU/disk |
-| `directories` | OS application directories |
+| `clap` | commands |
+| `serde`, `serde_json`, `toml` | config and model messages |
+| `ureq` without TLS | loopback HTTP only |
+| `cap-std` | handle-relative file access. Windows behaviour must be proven by our tests before we claim it |
+| `rusqlite` (bundled) | atomic state changes across concurrent processes and crashes |
+| `sha2` | approval digest and log chain |
+| `similar` | diffs |
+| `directories` | config and data locations |
+| `ctrlc` | cancellation |
 
-And the ones I am holding off on until there is a real need for them:
-**Tokio/Axum** (the CLI is synchronous; it comes with the local API in P4/P8),
-**rusqlite** (with Rust-owned storage in P6), **reqwest** (only if the async
-provider layer in P4 needs it), **tracing** (the JSON-lines audit log covers
-what I need now), **keyring** (P3), **Rig** (P9, and only if it is measurably
-better), **Tauri** (P8, after the API is stable).
+`sysinfo` goes.
