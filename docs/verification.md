@@ -2,23 +2,7 @@
 
 Record of what was run for 0.2.0, on 2026-12-19. "CI" is the matrix in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
-## Repeat it
-
-```bash
-cargo fmt --all --check
-```
-
-```bash
-cargo clippy --all-targets --locked -- -D warnings
-```
-
-```bash
-cargo test --all --locked
-```
-
-```bash
-python3 scripts/eval.py target/release/jarvs qwen2.5-coder:3b
-```
+To repeat the checks, see [building and testing](development/testing.md).
 
 ## Results
 

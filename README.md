@@ -26,6 +26,12 @@ It runs no commands, installs nothing and talks only to [Ollama](https://ollama.
 shasum -a 256 -c jarvs-v0.2.0-*.sha256
 ```
 
+Each archive also has a build provenance record that shows it was built by this repository's release workflow:
+
+```bash
+gh attestation verify jarvs-v0.2.0-*.tar.gz --repo aymane-amounas/jarvS
+```
+
 The binaries are not signed. macOS may block the first start: allow it under System Settings, Privacy & Security. Windows SmartScreen may ask you to confirm.
 
 From source, with Rust 1.89 or newer and a C compiler:
@@ -78,7 +84,22 @@ This is a smoke test, not a benchmark, and it shows how unreliable small models 
 
 The model can only list, read, search, answer and propose. It cannot run anything, reach the network or approve its own proposal. Links are never followed, and likely secret files are refused by name.
 
-It does not judge whether a change is correct. It does not protect you from another program running as you. A secret pasted inside an ordinary file is visible to the model. See [security boundaries](docs/SECURITY.md).
+It does not judge whether a change is correct. It does not protect you from another program running as you. A secret pasted inside an ordinary file is visible to the model. See [security boundaries](docs/security/boundaries.md).
+
+## How it is built
+
+One Rust binary made of two crates. Python is not needed to build or run it; [`scripts/eval.py`](scripts/eval.py) is an optional tool for comparing models.
+
+```mermaid
+flowchart LR
+    you((you)) <--> cli[jarvs-cli]
+    cli --> core[jarvs-core]
+    core <-->|loopback HTTP| ollama[(Ollama)]
+    core <-->|folder handle| files[(your folder)]
+    core <--> db[(run history)]
+```
+
+`jarvs-core` holds every rule: what the model may ask for, which files it can reach, and what gets written. See the [architecture overview](docs/architecture/overview.md).
 
 ## Your data
 
@@ -88,7 +109,12 @@ Settings and run history, including your tasks, answers and proposed file conten
 
 ## Documentation
 
-[Architecture](docs/ARCHITECTURE.md), [threat model](docs/THREAT_MODEL.md), [platform support](docs/PLATFORM_SUPPORT.md), [verification](docs/VERIFICATION.md), [product specification](docs/PRODUCT_SPEC.md), [changelog](CHANGELOG.md), [third-party licenses](docs/THIRD_PARTY.md), [contributing](CONTRIBUTING.md).
+| For | Read |
+|---|---|
+| Design | [architecture](docs/architecture/overview.md), [product specification](docs/product-specification.md), [platform support](docs/platform-support.md) |
+| Security | [boundaries](docs/security/boundaries.md), [threat model](docs/security/threat-model.md), [reporting a problem](SECURITY.md) |
+| Development | [building and testing](docs/development/testing.md), [verification record](docs/verification.md), [contributing](CONTRIBUTING.md) |
+| Releases | [changelog](CHANGELOG.md), [third-party licenses](docs/third-party.md) |
 
 ## License
 

@@ -1,4 +1,4 @@
-# jarvS v1 architecture
+# Architecture
 
 Implemented in 0.2.0. The v0.1.0 design is in this file's history at commit `1d37ec6`.
 
@@ -52,22 +52,42 @@ running ─> answered
 3. Write a temporary file with create-new (never follow an existing entry), copy permissions, sync, rename.
 4. Record that file's actual result. The final state is derived from those records.
 
-## Modules
+## Crates
 
-```
-crates/jarvs-core/src/
-  config.rs      one workspace, one endpoint, one model
-  ollama.rs      health, model list and details, chat
-  agent.rs       loop and budgets
-  action.rs      the schema and its validation
-  workspace.rs   every filesystem read and write
-  proposal.rs    diff, digest, apply, recovery
-  store.rs       SQLite, migrations, retention
-  render.rs      safe terminal text
-crates/jarvs-cli/src/main.rs   commands only
+| Crate | Does | Depends on |
+|---|---|---|
+| [`jarvs-cli`](../../crates/jarvs-cli) | The `jarvs` command: arguments, prompts, output. No file or model logic of its own | `jarvs-core` |
+| [`jarvs-core`](../../crates/jarvs-core) | Everything else, including every security boundary | third-party crates only |
+
+There are two crates because there is one real boundary: what the user types at, and what enforces the rules.
+
+## Modules in `jarvs-core`
+
+```mermaid
+flowchart TD
+    cli[jarvs-cli] --> agent
+    cli --> store
+    cli --> config
+    agent[agent: loop and budgets] --> ollama[ollama: loopback model client]
+    agent --> action[action: what the model may ask]
+    agent --> proposal[proposal: exact bytes and digest]
+    agent --> store[store: runs, approval, apply, recovery]
+    agent --> workspace[workspace: all user file access]
+    store --> proposal
+    store --> workspace
+    proposal --> action
+    proposal --> workspace
+    proposal --> render[render: safe terminal text]
+    config[config: one folder, model, endpoint] --> workspace
 ```
 
-`jarvs-platform` is folded in; hardware detection goes, and `doctor` reports only what it acts on.
+| Concern | Owner |
+|---|---|
+| Reading and writing user files | `workspace.rs` only |
+| Talking to Ollama | `ollama.rs` only |
+| What a model reply may mean | `action.rs` |
+| Approving and applying | `store.rs` (`approve`), using `proposal.rs` |
+| What the terminal shows | `render.rs` |
 
 ## Dependencies
 

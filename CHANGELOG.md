@@ -13,7 +13,7 @@ A rebuild. It does less than 0.1.0 on purpose. **Pre-release:** nobody outside t
 - Proposals bound to a digest; approval works once; stale files are refused.
 - File access through directory handles that never follow links.
 - Run history with accurate states, crash recovery and retention.
-- Builds for Linux, macOS and Windows on x86_64 and arm64.
+- Builds for Linux, macOS and Windows on x86_64 and arm64, with checksums and build provenance.
 
 **Removed:** web search and fetch, shell, package installation, project checks, custom Python tools, missions, the daemon, WhatsApp, Gmail setup, RSS, the dashboard, hardware suggestions, the install and deploy scripts.
 

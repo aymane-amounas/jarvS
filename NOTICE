@@ -17,5 +17,5 @@ Required downstream attribution when distributing substantial portions:
 Third-party notices
 Dependencies and other third-party material are not relicensed by the project
 license. Their own licenses, copyright notices, and attribution requirements
-continue to apply. See docs/THIRD_PARTY.md and the notices distributed with
+continue to apply. See docs/third-party.md and the notices distributed with
 each third-party component. Nothing in this NOTICE replaces those terms.

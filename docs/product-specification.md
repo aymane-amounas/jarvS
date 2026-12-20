@@ -1,6 +1,6 @@
 # jarvS v1: product specification
 
-Version 0.2.0 implements this. The measures below marked as targets are not all measured; see [verification](VERIFICATION.md).
+Version 0.2.0 implements this. The measures below marked as targets are not all measured; see [verification](verification.md).
 
 ## One sentence
 

@@ -17,4 +17,4 @@ jarvS is pre-1.0. Only the latest commit on `main` and the latest release receiv
 
 ## Scope
 
-What jarvS does and does not protect against is documented in [Security boundaries](../docs/SECURITY.md).
+What jarvS does and does not protect against is documented in [security boundaries](docs/security/boundaries.md).

@@ -1,6 +1,6 @@
 # Security boundaries
 
-The full table of threats, controls and tests is in the [threat model](THREAT_MODEL.md).
+The full table of threats, controls and tests is in the [threat model](threat-model.md).
 
 ## Guaranteed by the code and covered by tests
 
