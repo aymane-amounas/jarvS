@@ -9,7 +9,7 @@ It runs no commands, installs nothing and talks only to [Ollama](https://ollama.
 ## Install
 
 1. Install [Ollama](https://ollama.com/download).
-2. Download the archive for your system from [Releases](https://github.com/aymane-amounas/jarvS/releases), with its `.sha256` file.
+2. Download the archive for your system from [Releases](https://github.com/lethebyte/jarvS/releases), with its `.sha256` file.
 
 | System | Archive ends in |
 |---|---|
@@ -26,10 +26,10 @@ It runs no commands, installs nothing and talks only to [Ollama](https://ollama.
 shasum -a 256 -c jarvs-v0.2.0-*.sha256
 ```
 
-Each archive also has a build provenance record that shows it was built by this repository's release workflow:
+Each archive also has a build provenance record that shows it was built by this repository's release workflow. Version 0.2.0 was built before the repository moved to the lethebyte organization, so its record is under `aymane-amounas`:
 
 ```bash
-gh attestation verify jarvs-v0.2.0-*.tar.gz --repo aymane-amounas/jarvS
+gh attestation verify jarvs-v0.2.0-*.tar.gz --owner aymane-amounas
 ```
 
 The binaries are not signed. macOS may block the first start: allow it under System Settings, Privacy & Security. Windows SmartScreen may ask you to confirm.
@@ -37,7 +37,7 @@ The binaries are not signed. macOS may block the first start: allow it under Sys
 From source, with Rust 1.89 or newer and a C compiler:
 
 ```bash
-cargo install --locked --git https://github.com/aymane-amounas/jarvS jarvs-cli
+cargo install --locked --git https://github.com/lethebyte/jarvS jarvs-cli
 ```
 
 ## First run
@@ -121,7 +121,7 @@ Settings and run history, including your tasks, answers and proposed file conten
 The [Aymane Amounas Noncommercial Attribution License 1.0](LICENSE). Commercial use is restricted, so this is source-available software, not open source. Required attribution:
 
 > Based on jarvS by Aymane Amounas<br>
-> <https://github.com/aymane-amounas/jarvS>
+> <https://github.com/lethebyte/jarvS>
 
 Earlier versions distributed under Apache License 2.0 remain available under that license.
 

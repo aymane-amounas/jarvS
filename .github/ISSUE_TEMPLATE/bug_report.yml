@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Security problem? Do not file it here. Use a [private report](https://github.com/aymane-amounas/jarvS/security/advisories/new).
+      value: Security problem? Do not file it here. Use a [private report](https://github.com/lethebyte/jarvS/security/advisories/new).
   - type: textarea
     id: what
     attributes:
