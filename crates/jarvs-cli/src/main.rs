@@ -308,7 +308,7 @@ fn init(
         retention_days: 30,
     };
     config.save(paths)?;
-    println!("workspace: {}", workspace.display());
+    println!("workspace: {}", safe(&workspace.display().to_string()));
     println!("model:     {}", safe(&config.model));
     println!("Try:       jarvs run \"What is in this folder?\"");
     Ok(0)
@@ -384,7 +384,7 @@ fn run(paths: &Paths, task: &str, timeout: u64) -> Result<u8> {
     drop(lock);
     match outcome {
         Outcome::Answered(text) => {
-            println!("{}", safe(&text));
+            println!("{}", quoted(&text));
             Ok(0)
         }
         Outcome::Proposed(_) => {

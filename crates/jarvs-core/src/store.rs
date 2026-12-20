@@ -357,7 +357,8 @@ impl Store {
                 }
                 PENDING => {}
                 _ if retention_days > 0 && age > retention_days.saturating_mul(86_400) => {
-                    self.forget(&run.id)?;
+                    // Another command may be deleting it right now.
+                    let _ = self.forget(&run.id);
                 }
                 _ => {}
             }

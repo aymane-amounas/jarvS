@@ -15,7 +15,7 @@ The full table of threats, controls and tests is in the [threat model](THREAT_MO
 - **Another process running as you** can edit jarvS's config and database, run `jarvs approve`, or write your files itself.
 - **Secrets inside ordinary files** are readable by the model. Only common secret file names are refused.
 - **Instructions planted in files** can steer what the model says or proposes. Read the diff.
-- **Your own edits made during the apply**, in the instant between the check and the rename, can be overwritten. Two jarvS approvals cannot: one waits its turn.
+- **Your own edits made during the apply**, in the instant between the check and the rename, can be overwritten. Two jarvS approvals cannot: the second is refused and can be retried.
 - **Several files are not atomic.** A run can end `partially_applied`.
 - **The event log** detects changed events, not deleted trailing ones or a deliberate rewrite.
 - **On Windows**, stored state relies on the folder permissions of your user profile.

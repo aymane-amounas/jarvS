@@ -18,6 +18,7 @@ const LIST_LIMIT: usize = 500;
 
 const DENIED_NAMES: &[&str] = &[
     ".env",
+    ".envrc",
     ".git",
     ".ssh",
     ".aws",
@@ -29,7 +30,16 @@ const DENIED_NAMES: &[&str] = &[
     "credentials",
     "credentials.json",
 ];
-const DENIED_PREFIXES: &[&str] = &[".env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const DENIED_PREFIXES: &[&str] = &[
+    ".env.",
+    ".env-",
+    ".env_",
+    ".env~",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
 const DENIED_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "_token.json"];
 /// Not searched or listed recursively: large and generated.
 const SKIPPED_IN_SEARCH: &[&str] = &["target", "node_modules", ".venv", "__pycache__"];
@@ -58,7 +68,10 @@ fn check_component(part: &str) -> std::result::Result<(), &'static str> {
     {
         return Err("character not allowed in a file name");
     }
-    if part.chars().any(crate::render::hidden) {
+    if part
+        .chars()
+        .any(|c| crate::render::hidden(c) && !matches!(c, '\u{200d}' | '\u{fe0f}'))
+    {
         return Err("invisible character in a file name");
     }
     if part.ends_with('.') || part.ends_with(' ') {
@@ -87,17 +100,16 @@ fn check_component(part: &str) -> std::result::Result<(), &'static str> {
     Ok(())
 }
 
-/// Case folding at least as wide as APFS and NTFS: `ſ` and `ß` open `s` files.
+/// Case folding at least as wide as APFS and NTFS: `ſ`, `ß` and `ẞ` open `s`
+/// files. Folded twice because `ẞ` first becomes `ß`.
 pub(crate) fn fold(name: &str) -> String {
-    name.to_uppercase().to_lowercase()
+    let once = name.to_uppercase().to_lowercase();
+    once.to_uppercase().to_lowercase()
 }
 
 pub(crate) fn is_denied(name: &str) -> bool {
     let name = fold(name);
-    // An extensionless or `.pub` file called id_something is an SSH key.
-    let ssh_key = name.starts_with("id_") && (!name.contains('.') || name.ends_with(".pub"));
-    ssh_key
-        || DENIED_NAMES.contains(&name.as_str())
+    DENIED_NAMES.contains(&name.as_str())
         || DENIED_PREFIXES.iter().any(|p| name.starts_with(p))
         || DENIED_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
@@ -239,27 +251,40 @@ impl Workspace {
         Ok(dir)
     }
 
-    fn entries(dir: &Dir) -> Result<Vec<(String, bool)>> {
+    /// Reopen a folder whose names came from our own listing.
+    fn open_listed(&self, folder: &str) -> Result<Dir> {
+        let mut dir = self.root.try_clone()?;
+        for part in folder.split('/').filter(|p| !p.is_empty()) {
+            dir = dir.open_dir_nofollow(part)?;
+        }
+        Ok(dir)
+    }
+
+    /// Readable entries, and how many were left out.
+    fn entries(dir: &Dir) -> Result<(Vec<(String, bool)>, usize)> {
         let mut out = Vec::new();
+        let mut omitted = 0;
         for entry in dir.entries()? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
+                omitted += 1;
                 continue;
             };
             let kind = entry.file_type()?;
             if check_component(&name).is_err() || !(kind.is_dir() || kind.is_file()) {
+                omitted += 1;
                 continue;
             }
             out.push((name, kind.is_dir()));
         }
         out.sort();
-        Ok(out)
+        Ok((out, omitted))
     }
 
     /// Names in one folder; folders end with `/`. Links and denied names are
     /// left out.
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
-        let entries = Self::entries(&self.open_folder(path)?)?;
+        let (entries, omitted) = Self::entries(&self.open_folder(path)?)?;
         let total = entries.len();
         let mut names: Vec<String> = entries
             .into_iter()
@@ -268,6 +293,11 @@ impl Workspace {
             .collect();
         if total > LIST_LIMIT {
             names.push(format!("[{} more not shown]", total - LIST_LIMIT));
+        }
+        if omitted > 0 {
+            names.push(format!(
+                "[{omitted} hidden: links, likely secrets or unsupported names]"
+            ));
         }
         Ok(names)
     }
@@ -282,11 +312,11 @@ impl Workspace {
         let (mut seen, mut skipped, mut cut) = (0, 0, false);
         let mut folders = vec![String::new()];
         'walk: while let Some(folder) = folders.pop() {
-            let Ok(dir) = self.open_folder(&folder) else {
+            let Ok(dir) = self.open_listed(&folder) else {
                 skipped += 1;
                 continue;
             };
-            let Ok(entries) = Self::entries(&dir) else {
+            let Ok((entries, _)) = Self::entries(&dir) else {
                 skipped += 1;
                 continue;
             };
@@ -428,7 +458,9 @@ pub(crate) mod tests {
         fs::write(base.join("ws/tokenizer.rs"), "// hello").unwrap();
         assert_eq!(ws.read("a.txt").unwrap(), "Hello\nworld\n");
         assert_eq!(ws.read("./a.txt").unwrap(), "Hello\nworld\n");
-        assert_eq!(ws.list("").unwrap(), ["a.txt", "sub/", "tokenizer.rs"]);
+        let listed = ws.list("").unwrap();
+        assert_eq!(listed[..3], ["a.txt", "sub/", "tokenizer.rs"]);
+        assert!(listed[3].starts_with("[1 hidden"), "{listed:?}");
         let hits = ws.search("hello", 10).unwrap();
         assert!(hits.contains(&"a.txt:1: Hello".to_string()), "{hits:?}");
         assert!(hits.iter().any(|h| h.starts_with("tokenizer.rs")));
@@ -483,10 +515,9 @@ pub(crate) mod tests {
             ".env~",
             ".env_local",
             "prod.env",
-            "id_github",
-            "ID_work",
             "credentials",
             "a\u{200b}.txt",
+            ".\u{1e9e}h/config",
         ] {
             assert!(ws.read(path).is_err(), "{path:?}");
             assert!(ws.create(path, "x").is_err(), "{path:?}");
@@ -500,7 +531,14 @@ pub(crate) mod tests {
             fs::read_to_string(base.join("ws/a.txt")).unwrap(),
             "Hello\nworld\n"
         );
-        assert!(ws.create("id_utils.py", "x").is_ok());
+        for ordinary in [
+            "id_utils.py",
+            "id_gen/a",
+            ".envoy.yaml",
+            "love \u{2764}\u{fe0f}.md",
+        ] {
+            assert!(ws.create(ordinary, "x").is_ok(), "{ordinary:?}");
+        }
     }
 
     #[test]
@@ -570,7 +608,9 @@ pub(crate) mod tests {
         }
         assert!(ws.create("dir_link/new.txt", "x").is_err());
         assert!(!base.join("new.txt").exists());
-        assert_eq!(ws.list("").unwrap(), ["a.txt", "sub/"]);
+        let listed = ws.list("").unwrap();
+        assert_eq!(listed[..2], ["a.txt", "sub/"]);
+        assert!(listed[2].starts_with("[3 hidden"), "{listed:?}");
 
         fs::set_permissions(base.join("ws/a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
         let before = crate::sha256_hex(b"Hello\nworld\n");

@@ -11,7 +11,7 @@ use cap_std::fs::Dir;
 use directories::{BaseDirs, ProjectDirs};
 use serde::{Deserialize, Serialize};
 
-use crate::workspace::is_denied;
+use crate::workspace::fold;
 use crate::{Error, Result, err};
 
 pub const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:11434";
@@ -101,10 +101,10 @@ pub fn check_workspace(dir: &Path, paths: &Paths) -> Result<PathBuf> {
     if root.parent().is_none() {
         return err("the filesystem root cannot be a workspace");
     }
-    if root
-        .components()
-        .any(|part| is_denied(&part.as_os_str().to_string_lossy()))
-    {
+    if root.components().any(|part| {
+        let part = fold(&part.as_os_str().to_string_lossy());
+        matches!(part.as_str(), ".git" | ".ssh" | ".aws" | ".gnupg")
+    }) {
         return err("a credential or repository-internals folder cannot be a workspace");
     }
     // Compared by identity: one folder can have several paths (macOS firmlinks,

@@ -30,7 +30,7 @@ python3 scripts/eval.py target/release/jarvs qwen2.5-coder:3b
 | Setup, type-ahead refused, approval by code, doctor | macOS arm64 in a real terminal, `qwen2.5-coder:3b` | passed |
 | Dependency advisories (`cargo audit`) | local | none after upgrading `serde_json`, `serde` and SQLite |
 | Model tasks | macOS arm64, Ollama 0.40 | see the README table |
-| Independent review by a second agent that did not write the code | macOS arm64 | 4 blockers and 14 other findings, fixed with tests; not a human or third-party audit |
+| Independent review by a second agent that did not write the code | macOS arm64 | 4 blockers and 14 other findings, fixed, most with tests (the terminal prompt was checked by hand); not a human or third-party audit |
 
 ## Not verified
 

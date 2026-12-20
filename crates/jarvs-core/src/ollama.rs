@@ -61,7 +61,7 @@ impl Ollama {
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(86_400)))
+            .timeout_global(Some(Duration::from_secs(15)))
             .build()
             .into();
         Ok(Self {
@@ -76,6 +76,15 @@ impl Ollama {
             Some(body) => self
                 .agent
                 .post(&url)
+                .config()
+                // Generating is slow on small machines; the run's own budget
+                // stops it. Everything else must answer quickly.
+                .timeout_global(Some(Duration::from_secs(if path == "/api/chat" {
+                    86_400
+                } else {
+                    15
+                })))
+                .build()
                 .header("content-type", "application/json")
                 .send(body.to_string()),
             None => self.agent.get(&url).call(),

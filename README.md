@@ -64,9 +64,9 @@ jarvs approve RUN_ID --digest DIGEST
 
 ## Which model
 
-Small fixed tasks on an 8 GB Apple M3, one run each. The prompt was tuned on the first set; the second set was not used for tuning.
+Small fixed tasks ([`scripts/eval.py`](scripts/eval.py)) on an 8 GB Apple M3, one run each. The prompt was tuned on the first set; the second set was not used for tuning.
 
-| Model | [First set](scripts/eval.py) | Second set |
+| Model | First set | Second set (`--second`) |
 |---|---|---|
 | `qwen2.5-coder:3b` | 4 of 4 | 2 of 3 |
 | `qwen3.5:2b` | 4 of 4 | 0 of 3 |
