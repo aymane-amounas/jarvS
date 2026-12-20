@@ -10,7 +10,7 @@ publish = false
 license = "LicenseRef-Aymane-Noncommercial-Attribution-1.0"
 readme = "README.md"
 authors = ["Aymane Amounas"]
-repository = "https://github.com/aymane-amounas/jarvS"
+repository = "https://github.com/lethebyte/jarvS"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

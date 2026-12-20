@@ -5,7 +5,7 @@
 Please do not open a public issue for a security problem.
 
 Report it privately through GitHub instead: **Security → Report a vulnerability**
-on this repository ([direct link](https://github.com/aymane-amounas/jarvS/security/advisories/new)).
+on this repository ([direct link](https://github.com/lethebyte/jarvS/security/advisories/new)).
 Include the version, the steps to reproduce, and the impact you saw.
 
 You should get a first response within 7 days. I release fixes as soon as I
