@@ -30,16 +30,7 @@ const DENIED_NAMES: &[&str] = &[
     "credentials",
     "credentials.json",
 ];
-const DENIED_PREFIXES: &[&str] = &[
-    ".env.",
-    ".env-",
-    ".env_",
-    ".env~",
-    "id_rsa",
-    "id_dsa",
-    "id_ecdsa",
-    "id_ed25519",
-];
+const DENIED_PREFIXES: &[&str] = &["#.env", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 const DENIED_SUFFIXES: &[&str] = &[".env", ".pem", ".key", ".p12", ".pfx", "_token.json"];
 /// Not searched or listed recursively: large and generated.
 const SKIPPED_IN_SEARCH: &[&str] = &["target", "node_modules", ".venv", "__pycache__"];
@@ -109,7 +100,12 @@ pub(crate) fn fold(name: &str) -> String {
 
 pub(crate) fn is_denied(name: &str) -> bool {
     let name = fold(name);
-    DENIED_NAMES.contains(&name.as_str())
+    // Any `.env` copy (`.env2`, `.env copy`) is a secret; a few tools' files
+    // merely start with the same letters.
+    let env = name.starts_with(".env")
+        && !name.starts_with(".envoy")
+        && !name.starts_with(".environment");
+    env || DENIED_NAMES.contains(&name.as_str())
         || DENIED_PREFIXES.iter().any(|p| name.starts_with(p))
         || DENIED_SUFFIXES.iter().any(|s| name.ends_with(s))
 }
@@ -211,7 +207,14 @@ impl Workspace {
         if bytes.contains(&0) {
             return err(format!("{shown}: binary file"));
         }
-        String::from_utf8(bytes).map_err(|_| Error(format!("{shown}: not UTF-8 text")))
+        let text =
+            String::from_utf8(bytes).map_err(|_| Error(format!("{shown}: not UTF-8 text")))?;
+        // Keys are refused whatever they are called.
+        let first = text.trim_start().lines().next().unwrap_or("");
+        if first.starts_with("-----BEGIN") && first.contains("PRIVATE KEY") {
+            return err(format!("{shown}: contains a private key"));
+        }
+        Ok(text)
     }
 
     /// The whole text of a file.
@@ -518,6 +521,12 @@ pub(crate) mod tests {
             "credentials",
             "a\u{200b}.txt",
             ".\u{1e9e}h/config",
+            ".env copy",
+            ".env (1)",
+            ".env2",
+            ".envprod",
+            ".env+local",
+            "#.env#",
         ] {
             assert!(ws.read(path).is_err(), "{path:?}");
             assert!(ws.create(path, "x").is_err(), "{path:?}");
@@ -539,6 +548,20 @@ pub(crate) mod tests {
         ] {
             assert!(ws.create(ordinary, "x").is_ok(), "{ordinary:?}");
         }
+    }
+
+    #[test]
+    fn a_private_key_is_refused_under_any_name() {
+        let (ws, base) = fixture();
+        let header = ["-----BEGIN OPENSSH", "PRIVATE KEY-----"].join(" ");
+        fs::write(base.join("ws/id_github"), format!("{header}\nZZZ\n")).unwrap();
+        assert!(ws.read("id_github").is_err());
+        assert!(
+            !ws.search("zzz", 10)
+                .unwrap()
+                .iter()
+                .any(|h| h.contains("ZZZ"))
+        );
     }
 
     #[test]

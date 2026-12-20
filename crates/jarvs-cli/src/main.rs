@@ -100,6 +100,14 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static EXIT_ON_SIGNAL: AtomicBool = AtomicBool::new(false);
 
 fn main() -> ExitCode {
+    // `jarvs history | head` closes our output early; that is not a crash.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if panic.to_string().contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        report(panic);
+    }));
     let cli = Cli::parse();
     let _ = ctrlc::set_handler(|| {
         if STOP.swap(true, Ordering::SeqCst) || EXIT_ON_SIGNAL.load(Ordering::SeqCst) {
