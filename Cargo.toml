@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/jarvs-platform", "crates/jarvs-core", "crates/jarvs-cli"]
+members = ["crates/jarvs-core", "crates/jarvs-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 publish = false
 license = "LicenseRef-Aymane-Noncommercial-Attribution-1.0"
 readme = "README.md"
@@ -14,3 +14,8 @@ repository = "https://github.com/aymane-amounas/jarvS"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

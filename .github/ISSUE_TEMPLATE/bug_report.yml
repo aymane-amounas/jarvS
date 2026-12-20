@@ -26,19 +26,19 @@ body:
     id: version
     attributes:
       label: Version
-      description: Output of `jarvs status`
+      description: Output of `jarvs --version`
     validations:
       required: true
   - type: textarea
     id: env
     attributes:
       label: Environment
-      description: Output of `jarvs hardware`, Ollama model(s) used, channel (terminal / WhatsApp)
+      description: Operating system, CPU, Ollama version, and the output of `jarvs doctor`
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: Relevant lines from `jarvs run` output and `logs/worker.log`. Remove phone numbers, tokens, and private content.
+      description: Relevant lines from `jarvs show ID`. Remove private content.
       render: text

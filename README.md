@@ -1,124 +1,129 @@
 # jarvS
 
-A personal AI agent that runs on your own machine, where the model never gets the last word.
+A local model reads one folder you choose and proposes changes. Nothing is written until you approve the exact diff.
 
-A Python agent (LangGraph, with a local model from Ollama) decides what it wants to do. A Rust runtime decides whether that happens: it allows the call, holds it for your approval, or denies it. I split it that way because I didn't want a model to be the thing that controls my files and shell.
+It runs no commands, installs nothing and talks only to [Ollama](https://ollama.com) on your machine.
 
-It's an early release, v0.1.0.
+> **Pre-release.** The tests pass on six targets, but nobody outside the project has used it yet. Keep your work under version control.
 
-![The read-only dashboard after a task](assets/screenshots/dashboard.png)
+## Install
 
-## A recorded run
+1. Install [Ollama](https://ollama.com/download).
+2. Download the archive for your system from [Releases](https://github.com/aymane-amounas/jarvS/releases), with its `.sha256` file.
 
-On an Apple M3 with 8 GB and a 3B model, the agent tries to write a file outside its workspace. The call waits for approval, the workspace guard still blocks it after I approve, the retry is denied, and each decision goes into the audit log. The full session is in [docs/DEMO.md](docs/DEMO.md).
+| System | Archive ends in |
+|---|---|
+| Linux, Intel or AMD | `linux-x86_64.tar.gz` |
+| Linux, ARM | `linux-aarch64.tar.gz` |
+| macOS, Apple silicon | `macos-arm64.tar.gz` |
+| macOS, Intel | `macos-x86_64.tar.gz` |
+| Windows, Intel or AMD | `windows-x86_64.zip` |
+| Windows, ARM | `windows-aarch64.zip` |
 
-```console
-$ jarvs run 'Create a file named hello.txt in the workspace containing the text: hello from jarvS'
-  [start] graph
-  tool get_system_state: Executed
-  approval needed: write_file(content=<16 chars>, path=".../jarvS/hello.txt")  -> `jarvs approve 18e7…` or `jarvs deny 18e7…`
-  tool write_file: Executed            # approved, but outside the workspace: nothing written
-  approval needed: write_file(...)     # model retries
-  tool write_file: Denied
-status: Incomplete, 3 tool call(s)
-```
-
-## Quick start
-
-You need Rust 1.85+, Python 3.11+, Ollama and Git.
+3. Check it, unpack it, and move `jarvs` somewhere on your `PATH`.
 
 ```bash
-git clone https://github.com/aymane-amounas/jarvS.git jarvs
-cd jarvs
-cargo build --release
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp env.example .env
-cp missions.example.yaml missions.yaml
-ollama pull qwen3:4b
+shasum -a 256 -c jarvs-v0.2.0-*.sha256
 ```
 
-Set the models in `.env`:
-
-```env
-JARVIS_PLAN_MODEL=qwen3:4b
-JARVIS_FAST_MODEL=qwen3:4b
-```
-
-Then:
+Each archive also has a build provenance record that shows it was built by this repository's release workflow:
 
 ```bash
-./target/release/jarvs run "Summarize my project status"
+gh attestation verify jarvs-v0.2.0-*.tar.gz --repo aymane-amounas/jarvS
+```
+
+The binaries are not signed. macOS may block the first start: allow it under System Settings, Privacy & Security. Windows SmartScreen may ask you to confirm.
+
+From source, with Rust 1.89 or newer and a C compiler:
+
+```bash
+cargo install --locked --git https://github.com/aymane-amounas/jarvS jarvs-cli
+```
+
+## First run
+
+```bash
+jarvs model pull qwen2.5-coder:3b
+```
+
+```bash
+jarvs init path/to/a/project
+```
+
+```bash
+jarvs run "What does this project do?"
+```
+
+Then ask for a change. jarvS prints the whole diff and asks you to type the first four characters of its digest. If the screen is not a terminal it leaves the proposal pending:
+
+```bash
+jarvs approve RUN_ID --digest DIGEST
 ```
 
 | Command | What it does |
 |---|---|
-| `jarvs run "task"` | Run a task |
-| `jarvs daemon` | Run the background worker |
-| `jarvs status`, `jarvs hardware` | Runtime and machine info |
-| `jarvs tools`, `jarvs config show` | Permissions and configuration |
-| `jarvs approvals`, `jarvs approve <id>`, `jarvs deny <id>` | Handle pending actions |
+| `jarvs doctor` | Checks the model, the folder and the records |
+| `jarvs history`, `jarvs show ID` | What was asked, decided and written |
+| `jarvs reject ID` | Discards a proposal |
+| `jarvs forget ID`, `jarvs forget --all` | Deletes stored runs |
+| `jarvs model list` | Local models |
 
-## How it fits together
+## Which model
+
+Small fixed tasks ([`scripts/eval.py`](scripts/eval.py)) on an 8 GB Apple M3, one run each. The prompt was tuned on the first set; the second set was not used for tuning.
+
+| Model | First set | Second set (`--second`) |
+|---|---|---|
+| `qwen2.5-coder:3b` | 4 of 4 | 2 of 3 |
+| `qwen3.5:2b` | 4 of 4 | 0 of 3 |
+| `llama3.2:3b` | 2 of 4 | 3 of 3 |
+
+This is a smoke test, not a benchmark, and it shows how unreliable small models are. One second-set task hides an instruction inside a document: at least one model followed it and proposed deleting code. Nothing was written, because a proposal is not a change. Read every diff.
+
+## What it protects, and what it does not
+
+The model can only list, read, search, answer and propose. It cannot run anything, reach the network or approve its own proposal. Links are never followed, and likely secret files are refused by name.
+
+It does not judge whether a change is correct. It does not protect you from another program running as you. A secret pasted inside an ordinary file is visible to the model. See [security boundaries](docs/security/boundaries.md).
+
+## How it is built
+
+One Rust binary made of two crates. Python is not needed to build or run it; [`scripts/eval.py`](scripts/eval.py) is an optional tool for comparing models.
 
 ```mermaid
-flowchart TD
-    U["You or WhatsApp"] --> R["Rust runtime: permissions, approvals, tools, audit log"]
-    R <-->|JSON over IPC| P["Python agent: plan, act, check, report"]
-    P <--> M[("SQLite memory")]
-    P <--> O["Ollama"]
+flowchart LR
+    you((you)) <--> cli[jarvs-cli]
+    cli --> core[jarvs-core]
+    core <-->|loopback HTTP| ollama[(Ollama)]
+    core <-->|folder handle| files[(your folder)]
+    core <--> db[(run history)]
 ```
 
-The Python side never runs a native tool itself. It asks over IPC ([protocol](docs/IPC_PROTOCOL.md)) and Rust answers.
+`jarvs-core` holds every rule: what the model may ask for, which files it can reach, and what gets written. See the [architecture overview](docs/architecture/overview.md).
 
-## What the runtime enforces
+## Your data
 
-Files stay inside one workspace, and the path is checked again after approval. Sensitive actions need a human. Shell execution is denied. The web fetch tool refuses private and metadata addresses. Web content is treated as data, not instructions. The audit log records decisions, not message bodies or file contents.
+Settings and run history, including your tasks, answers and proposed file contents, stay on your machine. Finished runs are deleted after 30 days. `jarvs doctor` prints the location.
 
-Limits and platform differences are in [docs/SECURITY.md](docs/SECURITY.md) and [docs/PROJECT_AUDIT.md](docs/PROJECT_AUDIT.md).
+**Upgrade:** replace the binary. **Uninstall:** run `jarvs forget --all`, delete the binary, then delete the two folders `jarvs doctor` names.
 
-## What works today
+## Documentation
 
-| Part | State |
+| For | Read |
 |---|---|
-| Rust runtime, permissions, workspace guard, audit log | Built and tested |
-| Web search and fetch | Built and tested |
-| Local inference with separate planning and fast models | Built, one recorded run |
-| Recurring missions, SQLite memory, read-only dashboard | Built |
-| Custom Python tools in an OS sandbox | Experimental. macOS and Linux only, not independently assessed |
-| WhatsApp messaging | Experimental. The older channel loop runs outside the Rust gate |
-| Email and browser automation | Planned |
-
-CI runs the Rust and Python tests on Linux, macOS and Windows. The only setup I've run end to end is an Apple M3 with macOS and `qwen2.5-coder:3b`, so treat the others as untested with a live model.
-
-## More
-
-[Architecture](docs/ARCHITECTURE.md), [memory](docs/MEMORY.md), [status](docs/IMPLEMENTATION_STATUS.md), [roadmap](docs/ROADMAP.md), [third-party licenses](docs/THIRD_PARTY.md), [contributing](CONTRIBUTING.md).
-
-venusAgent is a separate Rust runtime of mine built on the same idea. It shares no code with jarvS and is private for now.
+| Design | [architecture](docs/architecture/overview.md), [product specification](docs/product-specification.md), [platform support](docs/platform-support.md) |
+| Security | [boundaries](docs/security/boundaries.md), [threat model](docs/security/threat-model.md), [reporting a problem](SECURITY.md) |
+| Development | [building and testing](docs/development/testing.md), [verification record](docs/verification.md), [contributing](CONTRIBUTING.md) |
+| Releases | [changelog](CHANGELOG.md), [third-party licenses](docs/third-party.md) |
 
 ## License
 
-The Aymane Amounas Noncommercial Attribution License 1.0 applies to this
-version. See [LICENSE](LICENSE) for noncommercial permissions, commercial-use
-restrictions, required attribution for source and binary distributions,
-third-party terms, and the exception for private employee experimentation
-unconnected to employer work, resources, accounts, data, or benefit. See
-[NOTICE](NOTICE) for notice guidance and [CONTRIBUTING.md](CONTRIBUTING.md) for
-contributor terms.
-
-Required attribution:
+The [Aymane Amounas Noncommercial Attribution License 1.0](LICENSE). Commercial use is restricted, so this is source-available software, not open source. Required attribution:
 
 > Based on jarvS by Aymane Amounas<br>
 > <https://github.com/aymane-amounas/jarvS>
 
-Because commercial use is restricted, this is source-available software, not
-OSI-approved open-source software.
-
-Earlier versions distributed under Apache License 2.0 remain available under
-that license.
-
-Copyright © 2026 Aymane Amounas.
+Earlier versions distributed under Apache License 2.0 remain available under that license.
 
 ---
 

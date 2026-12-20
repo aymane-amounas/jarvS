@@ -9,12 +9,17 @@ readme.workspace = true
 authors.workspace = true
 repository.workspace = true
 
-[dependencies]
-jarvs-platform = { version = "0.1.0", path = "../jarvs-platform" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
-toml = "1.2.1"
-ureq = "3.5.1"
-
 [lints]
 workspace = true
+
+[dependencies]
+cap-fs-ext = "3"
+cap-std = "3"
+directories = "6"
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+sha2 = "0.10"
+similar = "2"
+toml = "1"
+ureq = { version = "3", default-features = false }
